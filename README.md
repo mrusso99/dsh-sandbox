@@ -107,7 +107,7 @@ docker compose --profile searxng --profile honcho up -d
 | `scripts/test.sh`, `scripts/canary.sh`, `scripts/mock_llama_server.py` | Multi-tier regression suite, live KVM isolation canary, and offline OpenAI-compatible mock server |
 | `scripts/k8s-readonly-kubeconfig.sh` & `scripts/review-diff.sh` | Short-lived read-only K8s ServiceAccount generator and post-session persistence-vector scanner |
 | `services/` | 100% prebuilt, `@sha256:`-pinned, capability-hardened Docker Compose stack for SearXNG & Honcho |
-| `.github/workflows/build-and-scan.yml` & `renovate.json` | SHA-pinned CI (Trivy + Copacetic + SARIF + GHCR) and Renovate dependency/digest/version automation |
+| `.github/workflows/{pr-tests,build-and-scan}.yml` & `renovate.json` | SHA-pinned PR regression tests (static + ShellCheck + container E2E), Trivy + Copacetic security CI, and Renovate automation |
 
 ---
 

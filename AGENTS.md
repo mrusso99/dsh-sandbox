@@ -53,6 +53,7 @@ Respect these rules strictly on every change:
 | `scripts/k8s-readonly-kubeconfig.sh` | Generates short-lived namespace-scoped read-only ServiceAccount kubeconfig (no `secrets`, no write/`exec`) | No |
 | `scripts/review-diff.sh` | Post-session persistence-vector diff review (hooks & symlinks, `Makefile`, CI, `.cargo/`, `.npmrc`, `AGENTS.md`, etc.) | No |
 | `services/docker-compose.yml` | 100% prebuilt, capability-hardened host stack for SearXNG (`:8889`) & Honcho (`:8002`, `network_mode: host`, auto `alembic upgrade head`) | No |
+| `.github/workflows/pr-tests.yml` | SHA-pinned PR regression gate on every PR (`contents: read`): `./scripts/test.sh --static`, ShellCheck, Markdown link check, and `./scripts/test.sh --ci` | No |
 | `.github/workflows/build-and-scan.yml` | SHA-pinned CI: multi-stage build, Trivy OS scan, `project-copacetic/copa-action`, `./scripts/test.sh --ci`, Trivy SARIF + High/Critical gate | No |
 | `renovate.json` | Automated weekly SHA/digest/lockfile/version pinning across Docker, Compose, Actions, `versions.env`, `Sandboxfile`, and `deps/` (never automerges DSH/plugin updates) | No |
 | `docs/{architecture,configuration,operations}.md` | Modular architecture, threat-model, configuration, and operations guides | No |

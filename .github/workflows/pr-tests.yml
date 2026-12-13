@@ -1,0 +1,103 @@
+name: PR Regression Tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-and-lint:
+    name: Static checks, ShellCheck & doc links
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-pinned)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Ensure python3-yaml and shellcheck are installed
+        run: |
+          set -euo pipefail
+          NEED_APT=0
+          python3 -c 'import yaml' 2>/dev/null || NEED_APT=1
+          command -v shellcheck >/dev/null 2>&1 || NEED_APT=1
+          if [ "$NEED_APT" -eq 1 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml shellcheck
+          fi
+
+      - name: Run Tier 1 static config, supply-chain & CLI unit suite
+        run: ./scripts/test.sh --static
+
+      - name: Run ShellCheck on all shell scripts
+        run: |
+          set -euo pipefail
+          shellcheck --severity=warning -e SC1091,SC2016 \
+            dsh-entrypoint.sh \
+            scripts/build.sh \
+            scripts/canary.sh \
+            scripts/dsh-sbx \
+            scripts/k8s-readonly-kubeconfig.sh \
+            scripts/review-diff.sh \
+            scripts/test.sh
+
+      - name: Verify relative Markdown links in README & docs/
+        run: |
+          python3 - <<'PYEOF'
+          import pathlib, re, sys
+
+          root = pathlib.Path(".")
+          link_re = re.compile(r'\[[^\]]+\]\(([^)#\s]+)')
+          broken = []
+          for md in [root / "README.md", *sorted((root / "docs").glob("*.md"))]:
+              txt = md.read_text(encoding="utf-8")
+              # Strip fenced code blocks so code examples don't produce false positives
+              txt = re.sub(r'```[\s\S]*?```', '', txt)
+              for m in link_re.finditer(txt):
+                  target = m.group(1)
+                  if target.startswith(("http://", "https://", "mailto:", "#")):
+                      continue
+                  resolved = (md.parent / target).resolve()
+                  if not resolved.exists():
+                      broken.append(f"{md}: broken link -> {target}")
+          if broken:
+              sys.stderr.write("\n".join(broken) + "\n")
+              sys.exit(1)
+          print("All relative Markdown links verified.")
+          PYEOF
+
+  container-regression:
+    name: Container hardening, 4-profile patches & mock-LLM E2E
+    needs: static-and-lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-pinned)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx (SHA-pinned)
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Resolve pinned DSH version & image tag
+        id: ver
+        run: |
+          set -euo pipefail
+          source versions.env
+          echo "image_local=dsh-sandbox:${DSH_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build multi-stage Alpine DSH image from tracked .example overlays (SHA-pinned)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: ${{ steps.ver.outputs.image_local }}
+
+      - name: Run Tier 2 container regression suite (--ci)
+        env:
+          IMAGE_LOCAL: ${{ steps.ver.outputs.image_local }}
+        run: ./scripts/test.sh --ci "${IMAGE_LOCAL}"

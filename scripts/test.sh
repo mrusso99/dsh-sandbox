@@ -91,6 +91,7 @@ required_yaml = [
     "deps/cli/pnpm-workspace.yaml",
     "deps/dsh-tui/pnpm-workspace.yaml",
     ".github/workflows/build-and-scan.yml",
+    ".github/workflows/pr-tests.yml",
 ]
 optional_local_yaml = [
     "models.patch.yml",
