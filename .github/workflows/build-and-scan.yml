@@ -1,0 +1,204 @@
+name: Build, Copa Patch & Trivy Scan Alpine DSH Image
+
+on:
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.gitignore'
+      - 'versions.env'
+      - 'deps/**'
+      - 'Sandboxfile'
+      - 'models.patch.yml*'
+      - 'egress-allowlist.txt'
+      - 'hardened-*.patch.yml*'
+      - 'dsh-entrypoint.sh'
+      - 'scripts/**'
+      - 'services/**'
+      - '.trivyignore.yaml'
+      - '.github/workflows/build-and-scan.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.gitignore'
+      - 'versions.env'
+      - 'deps/**'
+      - 'Sandboxfile'
+      - 'models.patch.yml*'
+      - 'egress-allowlist.txt'
+      - 'hardened-*.patch.yml*'
+      - 'dsh-entrypoint.sh'
+      - 'scripts/**'
+      - 'services/**'
+      - '.trivyignore.yaml'
+      - '.github/workflows/build-and-scan.yml'
+  schedule:
+    # Weekly fresh security rebuild + Copa patch + Trivy scan (Wednesday 05:00 UTC)
+    - cron: '0 5 * * 3'
+  workflow_dispatch:
+    inputs:
+      no_cache:
+        description: 'Force clean --no-cache build'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-and-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-patch-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+    steps:
+      - name: Checkout repository (SHA-pinned)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx (SHA-pinned)
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Resolve pinned DSH version & image tags
+        id: ver
+        run: |
+          set -euo pipefail
+          source versions.env
+          echo "dsh_version=${DSH_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "image_local=dsh-sandbox:${DSH_VERSION}" >> "$GITHUB_OUTPUT"
+          REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "ghcr_image=ghcr.io/${REPO_LOWER}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Alpine DSH image (SHA-pinned)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          no-cache: ${{ github.event_name == 'schedule' || inputs.no_cache == true }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: ${{ steps.ver.outputs.image_local }}
+
+      - name: Trivy OS scan for Copacetic (SHA-pinned)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          image-ref: ${{ steps.ver.outputs.image_local }}
+          vuln-type: os
+          ignore-unfixed: true
+          trivyignores: .trivyignore.yaml
+          format: json
+          output: trivy-os-report.json
+
+      - name: Check whether fixable OS vulnerabilities require Copacetic patching
+        id: check_os_vulns
+        run: |
+          set -euo pipefail
+          COUNT="$(jq '[.Results[]?.Vulnerabilities[]?] | length' trivy-os-report.json)"
+          echo "count=${COUNT}" >> "$GITHUB_OUTPUT"
+          echo "Trivy detected ${COUNT} fixable OS vulnerability/vulnerabilities."
+
+      - name: Patch Alpine OS vulnerabilities with Copacetic (SHA-pinned)
+        if: steps.check_os_vulns.outputs.count != '0'
+        id: copa
+        uses: project-copacetic/copa-action@3843e22efdca421adb37aa8dec103a0f1db68544 # v1.2.1
+        with:
+          image: ${{ steps.ver.outputs.image_local }}
+          image-report: trivy-os-report.json
+          patched-tag: ${{ steps.ver.outputs.dsh_version }}-patched
+          copa-version: '0.15.0'
+          format: openvex
+          output: copa-vex.json
+
+      - name: Select final image tag (patched if Copa ran) & record OpenVEX summary
+        id: final_img
+        env:
+          OS_VULN_COUNT: ${{ steps.check_os_vulns.outputs.count }}
+          PATCHED_IMAGE: ${{ steps.copa.outputs.patched-image }}
+          LOCAL_IMAGE: ${{ steps.ver.outputs.image_local }}
+        run: |
+          set -euo pipefail
+          if [ "${OS_VULN_COUNT}" != "0" ] && [ -n "${PATCHED_IMAGE}" ]; then
+            echo "ref=${PATCHED_IMAGE}" >> "$GITHUB_OUTPUT"
+            if [ -f copa-vex.json ]; then
+              {
+                echo "### Copacetic OpenVEX Summary"
+                jq -r '.statements[]? | "- `\(.vulnerability.name // .vulnerability["@id"])`: **\(.status)**"' copa-vex.json | head -n 50
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo "ref=${LOCAL_IMAGE}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run full regression test suite (static + hardening + 4-profile patches + mock-LLM E2E)
+        env:
+          FINAL_IMAGE_REF: ${{ steps.final_img.outputs.ref }}
+        run: ./scripts/test.sh --ci "${FINAL_IMAGE_REF}"
+
+      - name: Trivy scan — final Alpine image (SARIF + High/Critical fixable gate)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          image-ref: ${{ steps.final_img.outputs.ref }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          trivyignores: .trivyignore.yaml
+          format: sarif
+          output: trivy-image.sarif
+          exit-code: '1'
+
+      - name: Trivy scan — DSH & dsh-tui lockfiles (SARIF)
+        if: always()
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          scan-type: fs
+          scan-ref: deps
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          trivyignores: .trivyignore.yaml
+          format: sarif
+          output: trivy-deps.sarif
+          exit-code: '0'
+
+      - name: Upload Alpine image Trivy SARIF to GitHub Security (SHA-pinned)
+        if: always() && hashFiles('trivy-image.sarif') != ''
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-alpine-image
+
+      - name: Upload DSH lockfiles Trivy SARIF to GitHub Security (SHA-pinned)
+        if: always() && hashFiles('trivy-deps.sarif') != ''
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: trivy-deps.sarif
+          category: trivy-dsh-deps
+
+      - name: Log in to GHCR on main push (SHA-pinned)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push audited, Copa-patched & Trivy-verified image to GHCR on main push
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          SRC: ${{ steps.final_img.outputs.ref }}
+          DST: ${{ steps.ver.outputs.ghcr_image }}
+          VER: ${{ steps.ver.outputs.dsh_version }}
+        run: |
+          set -euo pipefail
+          docker tag "${SRC}" "${DST}:${VER}"
+          docker tag "${SRC}" "${DST}:sha-${GITHUB_SHA}"
+          docker tag "${SRC}" "${DST}:latest"
+          docker push "${DST}:${VER}"
+          docker push "${DST}:sha-${GITHUB_SHA}"
+          docker push "${DST}:latest"

@@ -1,0 +1,16 @@
+# Minimal TUI overlay applied after hardened-base.patch.yml when running --profile dsh-tui.
+# Copy to `hardened-tui.patch.yml` (gitignored) to customize locally; if absent at
+# `docker build` time, Dockerfile falls back to this `.example` template automatically.
+# Honors CLI overrides (LOCAL_LLM_*), then defaults extracted from host-mounted models.patch.yml
+# (DSH_TUI_DEFAULT_*), falling back to the generic `local` provider.
+
+- id: dsh-tui
+  config:
+    provider: !!js process.env.LOCAL_LLM_PROVIDER || process.env.DSH_TUI_DEFAULT_PROVIDER || 'local'
+    model: !!js process.env.LOCAL_LLM_MODEL || process.env.DSH_TUI_DEFAULT_MODEL || 'local-model'
+    fullscreen: true
+    terminalImages: false
+    preset: !!js process.env.DSH_TUI_PRESET ?? undefined
+    workspace: !!js process.env.DSH_TUI_WORKSPACE_TARGET ?? undefined
+    sessionId: !!js process.env.DSH_TUI_RESUME_SESSION ?? undefined
+    backend: dsh

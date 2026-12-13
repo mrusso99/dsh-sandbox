@@ -1,0 +1,6 @@
+# Minimal Web overlay applied after hardened-base.patch.yml when running --profile web.
+# Copy to `hardened-web.patch.yml` (gitignored) to customize locally; if absent at
+# `docker build` time, Dockerfile falls back to this `.example` template automatically.
+# Host-side `egress-allowlist.txt` and stripped npm/pnpm enforce network & package boundaries
+# without disabling internal DSH Web UI plugins.
+[]

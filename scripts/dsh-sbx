@@ -1,0 +1,589 @@
+#!/usr/bin/env bash
+# Ephemeral microsandbox launcher for DeepSeek Harness (DSH) with strictly opt-in capabilities.
+#
+# Default mode (no flags):
+#   - Hardware KVM microVM (Alpine + Node 24 + DSH + rg/fd/bat/jq/podman/kubectl)
+#   - security=restricted, user=1000:1000, 2 vCPU, 2G RAM
+#   - Local OpenAI-compatible LLM on host:tcp:8000 (configured via read-only models.patch.yml)
+#   - Default egress allowlist loaded from egress-allowlist.txt (blocks all non-authorized websites & DNS)
+#   - Default companion services enabled: SearXNG (host:tcp:8889) & native Honcho plugin (host:tcp:8002)
+#   - NO Kubernetes access, NO root/Podman escalation unless opted in
+#
+# Flags (must come BEFORE DSH mode `tui|web|headless|acp` or `--`; supports `--flag val` and `--flag=val`):
+#   --airgapped, --offline    Strict air-gap: disable default allowlist, SearXNG, and Honcho (local LLM :8000 only)
+#   --no-allowlist            Skip default egress-allowlist.txt (can still add explicit --allow / --allow-file)
+#   --no-searxng              Disable default local SearXNG HTTP access ($SEARXNG_URL on host:tcp:8889)
+#   --no-honcho               Disable default native Honcho memory plugin (@honcho-ai/dsh-honcho)
+#   --ephemeral-state         Isolate DSH/TUI/Honcho state in guest /tmp (do not read/write shared named volumes)
+#   --resume, -r <id>         Resume a previous dsh-tui session (also honors host DSH_TUI_RESUME_SESSION)
+#   --model <id>              Override default LLM model for this session (e.g. local-fast)
+#   --provider <name>         Override default LLM provider route (default: from models.patch.yml)
+#   --models-file <path>      Custom host models.patch.yml mounted :ro (default: ./models.patch.yml)
+#   --secret <SPEC>           Safe host-side API key proxy: ENV[:OPTS]@HOST[,HOST...] (guest only sees placeholder!)
+#   --secret-action <act>     Action on secret exfil attempt: block | block-and-log | block-and-terminate (default)
+#   --web-port <port>         Host loopback port for `web` mode (default: 3080, bound strictly to 127.0.0.1)
+#   --allow <endpoint>        Allow an extra egress domain/IP (repeatable; bare domains default to :tcp:443)
+#   --allow-file <path>       Load extra authorized egress endpoints from a file (one per line, `#` comments allowed)
+#   --no-tls-intercept        Use DNS/IP filtering (--net-strict false) instead of TLS SNI/Host inspection
+#   --searxng / --honcho      Explicitly enable SearXNG / Honcho (enabled by default; useful after --airgapped)
+#   --services                Shorthand for --searxng --honcho
+#   --containers              Enable VM-local rootless Podman (pasta + fuse-overlayfs) on a 12G disk (4 vCPU, 4G RAM)
+#   --allow-registries        Explicitly add major OCI registry endpoints (strict TLS intercept; deduplicated)
+#   --k8s-context <ctx>       SELECTIVELY pass ONLY ONE minified kubectl context (mounted :ro, scoped single-port egress)
+#   --k8s-kubeconfig <file>   SELECTIVELY pass a dedicated (e.g. read-only ServiceAccount) kubeconfig file (:ro)
+#   --k8s-namespace <ns>      Override default namespace in the minified kubeconfig passed to the sandbox
+#   --dry-run, --print-cmd    Print resolved `msb` command without launching the microVM
+#   -h, --help                Show this help
+set -euo pipefail
+
+export PATH="$HOME/.microsandbox/bin:$HOME/.local/bin:$PATH"
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+SANDBOXFILE="${DSH_SANDBOXFILE:-$ROOT_DIR/Sandboxfile}"
+
+ENABLE_SEARXNG=1
+ENABLE_HONCHO=1
+USE_DEFAULT_ALLOWLIST=1
+DEFAULT_ALLOWLIST="${DSH_ALLOWLIST_FILE:-$ROOT_DIR/egress-allowlist.txt}"
+ENABLE_CONTAINERS=0
+ALLOW_REGISTRIES=0
+NO_TLS_INTERCEPT=0
+EPHEMERAL_STATE=0
+DRY_RUN=0
+ALLOW_ENDPOINTS=()
+SECRET_SPECS=()
+SECRET_ACTION="block-and-terminate"
+LLM_MODEL_OVERRIDE=""
+LLM_PROVIDER_OVERRIDE=""
+RESUME_SESSION="${DSH_TUI_RESUME_SESSION:-}"
+if [ -n "${DSH_MODELS_FILE:-}" ]; then
+  MODELS_FILE="$DSH_MODELS_FILE"
+elif [ -r "$ROOT_DIR/models.patch.yml" ]; then
+  MODELS_FILE="$ROOT_DIR/models.patch.yml"
+else
+  MODELS_FILE="$ROOT_DIR/models.patch.yml.example"
+fi
+K8S_CONTEXT=""
+K8S_KUBECONFIG=""
+K8S_NAMESPACE=""
+WEB_PORT="${DSH_WEB_PORT:-3080}"
+
+SEARXNG_PORT="${SEARXNG_PORT:-8889}"
+HONCHO_API_PORT="${HONCHO_API_PORT:-8002}"
+HONCHO_WORKSPACE_EXPLICIT="${HONCHO_WORKSPACE:+1}"
+HONCHO_WORKSPACE="${HONCHO_WORKSPACE:-dsh}"
+HONCHO_PEER_NAME="${HONCHO_PEER_NAME:-${USER:-$(id -un 2>/dev/null || echo user)}}"
+FLAT_DISK_SIZE="${DSH_FLAT_DISK_SIZE:-12G}"
+
+usage() {
+  sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+}
+
+validate_port() {
+  local label="$1"
+  local val="$2"
+  if ! [[ "$val" =~ ^[0-9]+$ ]] || [ "$val" -lt 1 ] || [ "$val" -gt 65535 ]; then
+    echo "dsh-sbx: invalid ${label} port '${val}' (expected integer 1-65535)" >&2
+    exit 2
+  fi
+}
+
+add_allow_file() {
+  local file="$1"
+  if [ ! -r "$file" ]; then
+    echo "dsh-sbx: allowlist file not readable: $file" >&2
+    exit 1
+  fi
+  local line
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [ -n "$line" ] && ALLOW_ENDPOINTS+=("$line")
+  done < "$file"
+}
+
+while [ "$#" -gt 0 ]; do
+  opt="$1"
+  val=""
+  has_eq=0
+  if [[ "$opt" == --*=* ]]; then
+    val="${opt#*=}"
+    opt="${opt%%=*}"
+    has_eq=1
+  fi
+
+  case "$opt" in
+    --airgapped|--offline)
+      USE_DEFAULT_ALLOWLIST=0
+      ENABLE_SEARXNG=0
+      ENABLE_HONCHO=0
+      shift ;;
+    --no-allowlist)
+      USE_DEFAULT_ALLOWLIST=0
+      shift ;;
+    --no-searxng) ENABLE_SEARXNG=0; shift ;;
+    --no-honcho) ENABLE_HONCHO=0; shift ;;
+    --ephemeral-state) EPHEMERAL_STATE=1; shift ;;
+    --dry-run|--print-cmd) DRY_RUN=1; shift ;;
+    --resume|-r)
+      if [ "$has_eq" -eq 1 ]; then RESUME_SESSION="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --resume requires a session ID" >&2; exit 2; }; RESUME_SESSION="$2"; shift 2; fi ;;
+    --model)
+      if [ "$has_eq" -eq 1 ]; then LLM_MODEL_OVERRIDE="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --model requires a model ID" >&2; exit 2; }; LLM_MODEL_OVERRIDE="$2"; shift 2; fi ;;
+    --provider)
+      if [ "$has_eq" -eq 1 ]; then LLM_PROVIDER_OVERRIDE="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --provider requires a provider route name" >&2; exit 2; }; LLM_PROVIDER_OVERRIDE="$2"; shift 2; fi ;;
+    --models-file)
+      if [ "$has_eq" -eq 1 ]; then MODELS_FILE="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --models-file requires a file path" >&2; exit 2; }; MODELS_FILE="$2"; shift 2; fi ;;
+    --secret)
+      if [ "$has_eq" -eq 1 ]; then SECRET_SPECS+=("$val"); shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --secret requires ENV[:OPTS]@HOST[,HOST...]" >&2; exit 2; }; SECRET_SPECS+=("$2"); shift 2; fi ;;
+    --secret-action)
+      if [ "$has_eq" -eq 1 ]; then SECRET_ACTION="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --secret-action requires block|block-and-log|block-and-terminate" >&2; exit 2; }; SECRET_ACTION="$2"; shift 2; fi ;;
+    --web-port)
+      if [ "$has_eq" -eq 1 ]; then WEB_PORT="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --web-port requires a port number" >&2; exit 2; }; WEB_PORT="$2"; shift 2; fi ;;
+    --allow)
+      if [ "$has_eq" -eq 1 ]; then ALLOW_ENDPOINTS+=("$val"); shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --allow requires a domain/IP/rule" >&2; exit 2; }; ALLOW_ENDPOINTS+=("$2"); shift 2; fi ;;
+    --allow-file)
+      if [ "$has_eq" -eq 1 ]; then add_allow_file "$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --allow-file requires a file path" >&2; exit 2; }; add_allow_file "$2"; shift 2; fi ;;
+    --no-tls-intercept) NO_TLS_INTERCEPT=1; shift ;;
+    --searxng) ENABLE_SEARXNG=1; shift ;;
+    --honcho) ENABLE_HONCHO=1; shift ;;
+    --services) ENABLE_SEARXNG=1; ENABLE_HONCHO=1; shift ;;
+    --containers) ENABLE_CONTAINERS=1; shift ;;
+    --allow-registries) ALLOW_REGISTRIES=1; shift ;;
+    --k8s-context)
+      if [ "$has_eq" -eq 1 ]; then K8S_CONTEXT="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --k8s-context requires a context name" >&2; exit 2; }; K8S_CONTEXT="$2"; shift 2; fi ;;
+    --k8s-kubeconfig)
+      if [ "$has_eq" -eq 1 ]; then K8S_KUBECONFIG="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --k8s-kubeconfig requires a file path" >&2; exit 2; }; K8S_KUBECONFIG="$2"; shift 2; fi ;;
+    --k8s-namespace)
+      if [ "$has_eq" -eq 1 ]; then K8S_NAMESPACE="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --k8s-namespace requires a namespace name" >&2; exit 2; }; K8S_NAMESPACE="$2"; shift 2; fi ;;
+    -h|--help) usage ;;
+    --) shift; break ;;
+    -*)
+      echo "dsh-sbx: unknown option '$1' (use '--' before guest command flags; see --help)" >&2
+      exit 2 ;;
+    *) break ;;
+  esac
+done
+
+# Validate scalar options & flag combinations up front (fail closed).
+case "$SECRET_ACTION" in
+  block|block-and-log|block-and-terminate) ;;
+  *)
+    echo "dsh-sbx: invalid --secret-action '${SECRET_ACTION}' (expected block|block-and-log|block-and-terminate)" >&2
+    exit 2 ;;
+esac
+validate_port "web" "$WEB_PORT"
+validate_port "SearXNG" "$SEARXNG_PORT"
+validate_port "Honcho" "$HONCHO_API_PORT"
+
+if [ "${#SECRET_SPECS[@]}" -gt 0 ] && [ "$NO_TLS_INTERCEPT" -eq 1 ]; then
+  echo "dsh-sbx: --secret requires TLS interception and cannot be combined with --no-tls-intercept" >&2
+  exit 2
+fi
+
+# Guard against accidentally mounting $HOME or system directories read-write into /workspace.
+REAL_PWD="$(pwd -P)"
+if [ "${DSH_ALLOW_DANGEROUS_MOUNT:-0}" != "1" ]; then
+  case "$REAL_PWD" in
+    /|"$HOME"|/etc|/etc/*|/usr|/usr/*|/var|/var/*)
+      echo "dsh-sbx: refusing to mount '${REAL_PWD}' read-write as /workspace (cd into a project dir, or set DSH_ALLOW_DANGEROUS_MOUNT=1)" >&2
+      exit 1 ;;
+  esac
+fi
+
+if [ "$DRY_RUN" -eq 0 ] && ! command -v msb >/dev/null 2>&1; then
+  echo "dsh-sbx: 'msb' not found in PATH. Install microsandbox v0.8.5+ first (https://github.com/superradcompany/microsandbox)." >&2
+  exit 127
+fi
+
+if [ "$#" -eq 0 ]; then
+  set -- tui
+fi
+
+# Load default egress allowlist unless --no-allowlist or --airgapped was passed
+if [ "$USE_DEFAULT_ALLOWLIST" -eq 1 ] && [ -r "$DEFAULT_ALLOWLIST" ]; then
+  add_allow_file "$DEFAULT_ALLOWLIST"
+fi
+
+# Opt-in container registry endpoints (routed through ALLOW_ENDPOINTS for strict TLS intercept & dedup;
+# intentionally excludes multi-tenant wildcard storage like *.r2.cloudflarestorage.com).
+if [ "$ALLOW_REGISTRIES" -eq 1 ]; then
+  ALLOW_ENDPOINTS+=(
+    "registry-1.docker.io:tcp:443"
+    "auth.docker.io:tcp:443"
+    "index.docker.io:tcp:443"
+    "production.cloudflare.docker.com:tcp:443"
+    "production.cloudfront.docker.com:tcp:443"
+    "ghcr.io:tcp:443"
+    "pkg-containers.githubusercontent.com:tcp:443"
+    "objects.githubusercontent.com:tcp:443"
+    "registry.k8s.io:tcp:443"
+    "prod-registry-k8s-io-us-east-1.s3.amazonaws.com:tcp:443"
+    "prod-registry-k8s-io-eu-west-1.s3.amazonaws.com:tcp:443"
+    "quay.io:tcp:443"
+    "cdn01.quay.io:tcp:443"
+    "cdn02.quay.io:tcp:443"
+  )
+fi
+
+MSB_ARGS=(
+  run
+  --conf "$SANDBOXFILE"
+  --mount-dir './:/workspace:rw,uid=1000,gid=1000,host-perms=mirror'
+)
+
+# ── Isolated ephemeral guest state (never touches shared named volumes) ──
+if [ "$EPHEMERAL_STATE" -eq 1 ]; then
+  MSB_ARGS+=(
+    -e "DSH_GUEST_HOME=/tmp/dsh-ephemeral-home"
+    -e "DSH_HOME=/tmp/dsh-ephemeral-home/.dsh"
+  )
+  if [ -z "$HONCHO_WORKSPACE_EXPLICIT" ]; then
+    HONCHO_WORKSPACE="dsh-ephemeral-$$-${RANDOM:-0}"
+  fi
+fi
+
+# ── Host-mounted read-only LLM config (`models.patch.yml`) & session overrides ──
+if [ -n "$MODELS_FILE" ] && [ -r "$MODELS_FILE" ]; then
+  MSB_ARGS+=(--mount-file "${MODELS_FILE}:/etc/dsh/models.patch.yml:ro,uid=0,gid=0")
+fi
+if [ -n "$LLM_PROVIDER_OVERRIDE" ]; then
+  MSB_ARGS+=(-e "LOCAL_LLM_PROVIDER=${LLM_PROVIDER_OVERRIDE}")
+fi
+if [ -n "$LLM_MODEL_OVERRIDE" ]; then
+  MSB_ARGS+=(-e "LOCAL_LLM_MODEL=${LLM_MODEL_OVERRIDE}")
+fi
+if [ -n "$RESUME_SESSION" ]; then
+  MSB_ARGS+=(-e "DSH_TUI_RESUME_SESSION=${RESUME_SESSION}")
+fi
+if [ -n "${DSH_TUI_PRESET:-}" ]; then
+  MSB_ARGS+=(-e "DSH_TUI_PRESET=${DSH_TUI_PRESET}")
+fi
+if [ -n "${DSH_TUI_WORKSPACE_TARGET:-}" ]; then
+  MSB_ARGS+=(-e "DSH_TUI_WORKSPACE_TARGET=${DSH_TUI_WORKSPACE_TARGET}")
+fi
+
+# ── Safe host-side API key proxy (`--secret ENV[:OPTS]@HOST[,HOST...]`) ──
+# Guest only ever receives a `$MSB_<ENV>` placeholder; host microsandbox substitutes
+# the real secret ONLY on outbound requests matching HOST (and kills sandbox on exfil).
+if [ "${#SECRET_SPECS[@]}" -gt 0 ]; then
+  for spec in "${SECRET_SPECS[@]}"; do
+    if [[ "$spec" != *@* ]]; then
+      echo "dsh-sbx: invalid --secret '$spec' (expected ENV[:OPTS]@HOST[,HOST...])" >&2
+      exit 2
+    fi
+    env_part="${spec%%@*}"
+    env_name="${env_part%%:*}"
+    hosts_part="${spec#*@}"
+    if ! [[ "$env_name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      echo "dsh-sbx: invalid env var name '${env_name}' in --secret '${spec}'" >&2
+      exit 2
+    fi
+    if [ -z "$hosts_part" ]; then
+      echo "dsh-sbx: missing target host in --secret '${spec}'" >&2
+      exit 2
+    fi
+    if [ "$DRY_RUN" -eq 0 ] && [ -z "${!env_name:-}" ]; then
+      echo "dsh-sbx: host env var '${env_name}' is not set/exported for --secret '${spec}'" >&2
+      exit 2
+    fi
+    MSB_ARGS+=(--secret "$spec")
+    IFS=',' read -r -a secret_hosts <<< "$hosts_part"
+    for shost in "${secret_hosts[@]}"; do
+      case "$shost" in
+        host.microsandbox.internal|localhost|127.0.0.1|::1) ;;
+        *) ALLOW_ENDPOINTS+=("$shost") ;;
+      esac
+    done
+  done
+  MSB_ARGS+=(--secret-violation-action "$SECRET_ACTION")
+fi
+
+# ── Opt-in Web UI mode (publishes ONLY 127.0.0.1:<WEB_PORT> -> guest:<WEB_PORT>) ──
+# Skip host port publishing for metadata-only subflags (`--dump-config`, `--help`, `-h`).
+if [ "${1:-}" = "web" ]; then
+  WEB_IS_INFO_ONLY=0
+  for arg in "${@:2}"; do
+    case "$arg" in
+      --) break ;;
+      --dump-config|--help|-h) WEB_IS_INFO_ONLY=1; break ;;
+    esac
+  done
+  if [ "$WEB_IS_INFO_ONLY" -eq 0 ]; then
+    MSB_ARGS+=(
+      --net-default-ingress allow
+      -p "127.0.0.1:${WEB_PORT}:${WEB_PORT}"
+      -e "DSH_WEB_PORT=${WEB_PORT}"
+    )
+  fi
+fi
+
+# ── Opt-in authorized egress whitelist (--allow / --allow-file / --allow-registries) ──
+NEED_TLS_INTERCEPT=0
+NEED_RELAX_STRICT=0
+declare -A SEEN_RULES=()
+
+add_net_rule() {
+  local rule="$1"
+  if [ -z "${SEEN_RULES[$rule]+x}" ]; then
+    SEEN_RULES["$rule"]=1
+    MSB_ARGS+=(--net-rule "allow@${rule}")
+  fi
+}
+
+if [ "${#ALLOW_ENDPOINTS[@]}" -gt 0 ]; then
+  for raw_ep in "${ALLOW_ENDPOINTS[@]}"; do
+    ep="$raw_ep"
+    default_port="443"
+    case "$ep" in
+      http://*)
+        ep="${ep#http://}"
+        default_port="80"
+        ;;
+      https://*)
+        ep="${ep#https://}"
+        default_port="443"
+        ;;
+    esac
+    ep="${ep%%/*}"
+    if [ -z "$ep" ]; then
+      echo "dsh-sbx: empty egress endpoint '${raw_ep}'" >&2
+      exit 2
+    fi
+
+    # Normalize into <target>:<proto>:<port>
+    if [[ "$ep" =~ ^[^:]+:(tcp|udp):[0-9]+(-[0-9]+)?$ ]]; then
+      norm="$ep"
+    elif [[ "$ep" =~ ^([^:]+):([0-9]+(-[0-9]+)?)$ ]]; then
+      norm="${BASH_REMATCH[1]}:tcp:${BASH_REMATCH[2]}"
+    elif [[ "$ep" != *:* ]]; then
+      norm="${ep}:tcp:${default_port}"
+    else
+      echo "dsh-sbx: invalid egress rule '${raw_ep}' (expected domain, host:port, or target:tcp|udp:port)" >&2
+      exit 2
+    fi
+
+    add_net_rule "$norm"
+
+    target="${norm%%:*}"
+    rest="${norm#*:}"
+    port="${rest#*:}"
+    if [[ "$target" != "host" ]] && ! [[ "$target" =~ ^[0-9.]+(/[0-9]+)?$ ]]; then
+      if [ "$NO_TLS_INTERCEPT" -eq 1 ] || [ "$port" != "443" ]; then
+        NEED_RELAX_STRICT=1
+      else
+        NEED_TLS_INTERCEPT=1
+      fi
+    fi
+  done
+fi
+
+# ── Opt-in SearXNG proxy ──
+if [ "$ENABLE_SEARXNG" -eq 1 ]; then
+  add_net_rule "host:tcp:${SEARXNG_PORT}"
+  MSB_ARGS+=(-e "SEARXNG_URL=http://host.microsandbox.internal:${SEARXNG_PORT}")
+  if [ -n "${SEARXNG_AUTH_HEADER:-}" ]; then
+    MSB_ARGS+=(-e "SEARXNG_AUTH_HEADER=${SEARXNG_AUTH_HEADER}")
+  fi
+  if [ "$DRY_RUN" -eq 0 ] && [ -t 2 ]; then
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/${SEARXNG_PORT}") 2>/dev/null; then
+      echo "[dsh-sbx] note: SearXNG not listening on 127.0.0.1:${SEARXNG_PORT} (start services/docker-compose.yml or pass --no-searxng)" >&2
+    fi
+  fi
+fi
+
+# ── Native Honcho memory plugin (`@honcho-ai/dsh-honcho` -> local Honcho REST API) ──
+if [ "$ENABLE_HONCHO" -eq 1 ]; then
+  if [ -n "${HONCHO_API_KEY:-}" ] && [ "${HONCHO_API_KEY}" != "local-not-a-secret" ] && [ "${DSH_ALLOW_PLAINTEXT_HONCHO_KEY:-0}" != "1" ]; then
+    echo "dsh-sbx: refusing to pass real HONCHO_API_KEY via plain -e env var (use --secret for remote Honcho or set DSH_ALLOW_PLAINTEXT_HONCHO_KEY=1)" >&2
+    exit 2
+  fi
+  add_net_rule "host:tcp:${HONCHO_API_PORT}"
+  MSB_ARGS+=(
+    -e "HONCHO_BASE_URL=http://host.microsandbox.internal:${HONCHO_API_PORT}"
+    -e "HONCHO_API_KEY=${HONCHO_API_KEY:-local-not-a-secret}"
+    -e "HONCHO_WORKSPACE=${HONCHO_WORKSPACE}"
+    -e "HONCHO_PEER_NAME=${HONCHO_PEER_NAME}"
+  )
+  if [ "$DRY_RUN" -eq 0 ] && [ -t 2 ]; then
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/${HONCHO_API_PORT}") 2>/dev/null; then
+      echo "[dsh-sbx] note: Honcho not listening on 127.0.0.1:${HONCHO_API_PORT} (start services/docker-compose.yml or pass --no-honcho)" >&2
+    fi
+  fi
+fi
+
+# ── Opt-in VM-local rootless Podman mode ──
+if [ "$ENABLE_CONTAINERS" -eq 1 ]; then
+  # Use flat ext4 rootfs on msb 0.8.5+ (`msb load --materialize`), falling back to sized layered rootfs on 0.8.3.
+  # security=default is required for setuid newuidmap/newgidmap (rootless Podman); zero doas/sudo exists in the image.
+  CONTAINER_ROOT_DISK="${FLAT_DISK_SIZE}"
+  if command -v msb >/dev/null 2>&1 && msb load --help 2>&1 | grep -q -- '--materialize'; then
+    CONTAINER_ROOT_DISK="flat:${FLAT_DISK_SIZE}"
+  fi
+  MSB_ARGS+=(
+    --root-disk "${CONTAINER_ROOT_DISK}"
+    --cpus 4
+    --memory 4G
+    --security default
+    --user 0:0
+    -e "DSH_MOUNT_RSHARED=1"
+  )
+fi
+
+# ── Opt-in selective single-context Kubernetes passthrough (NEVER mounts full ~/.kube/config) ──
+TMP_KUBE=""
+cleanup() {
+  if [ -n "$TMP_KUBE" ] && [ -f "$TMP_KUBE" ]; then
+    rm -f "$TMP_KUBE"
+  fi
+}
+trap cleanup EXIT INT TERM HUP
+
+if [ -n "$K8S_CONTEXT" ] || [ -n "$K8S_KUBECONFIG" ]; then
+  if [ -n "$K8S_KUBECONFIG" ] && [ ! -r "$K8S_KUBECONFIG" ]; then
+    echo "dsh-sbx: kubeconfig not readable: $K8S_KUBECONFIG" >&2
+    exit 1
+  fi
+
+  KUBE_TMP_BASE="${XDG_RUNTIME_DIR:-/tmp}"
+  TMP_KUBE="$(mktemp "${KUBE_TMP_BASE%/}/dsh-kubeconfig.XXXXXX")"
+  chmod 0600 "$TMP_KUBE"
+
+  # Minify to strictly ONE context (and flatten certs) on the host before touching the sandbox.
+  if command -v kubectl >/dev/null 2>&1; then
+    KCTL_ARGS=(config view --minify --flatten --raw)
+    [ -n "$K8S_KUBECONFIG" ] && KCTL_ARGS=(--kubeconfig "$K8S_KUBECONFIG" "${KCTL_ARGS[@]}")
+    [ -n "$K8S_CONTEXT" ] && KCTL_ARGS+=(--context "$K8S_CONTEXT")
+    kubectl "${KCTL_ARGS[@]}" > "$TMP_KUBE"
+    if [ -n "$K8S_NAMESPACE" ]; then
+      CTX_NAME="$(kubectl --kubeconfig "$TMP_KUBE" config current-context)"
+      kubectl --kubeconfig "$TMP_KUBE" config set-context "$CTX_NAME" --namespace="$K8S_NAMESPACE" >/dev/null
+    fi
+  elif [ -n "$K8S_CONTEXT" ]; then
+    echo "dsh-sbx: 'kubectl' is required on host to select/minify --k8s-context '${K8S_CONTEXT}'." >&2
+    exit 1
+  else
+    cp "$K8S_KUBECONFIG" "$TMP_KUBE"
+  fi
+
+  # Parse and validate single-cluster/single-context/single-user kubeconfig with PyYAML
+  # (supports YAML & JSON), rewriting localhost/127.0.0.1 -> host.microsandbox.internal
+  # while preserving TLS certificate verification via tls-server-name.
+  K8S_INFO="$(python3 - "$TMP_KUBE" <<'PYEOF'
+import ipaddress, sys, urllib.parse, yaml
+
+path = sys.argv[1]
+with open(path, 'r', encoding='utf-8') as fh:
+    doc = yaml.safe_load(fh)
+
+if not isinstance(doc, dict):
+    sys.stderr.write("dsh-sbx: invalid kubeconfig (expected YAML/JSON mapping)\n")
+    sys.exit(1)
+
+clusters = doc.get('clusters') or []
+contexts = doc.get('contexts') or []
+users = doc.get('users') or []
+if len(clusters) != 1 or len(contexts) > 1 or len(users) > 1:
+    sys.stderr.write(
+        f"dsh-sbx: minified kubeconfig must have exactly 1 cluster and <=1 context/user "
+        f"(found clusters={len(clusters)}, contexts={len(contexts)}, users={len(users)})\n"
+    )
+    sys.exit(1)
+
+cluster_cfg = clusters[0].get('cluster') or {}
+orig_url = str(cluster_cfg.get('server') or '').strip()
+if not orig_url:
+    sys.stderr.write("dsh-sbx: missing cluster.server in minified kubeconfig\n")
+    sys.exit(1)
+
+u = urllib.parse.urlparse(orig_url)
+host = u.hostname or ''
+port = u.port or (443 if u.scheme == 'https' else 80)
+
+is_local = host in ('127.0.0.1', 'localhost', '::1', '0.0.0.0')
+if is_local:
+    new_url = f"{u.scheme}://host.microsandbox.internal:{port}{u.path}"
+    cluster_cfg['server'] = new_url
+    if 'tls-server-name' not in cluster_cfg:
+        cluster_cfg['tls-server-name'] = '127.0.0.1' if host in ('0.0.0.0', '::1') else host
+    with open(path, 'w', encoding='utf-8') as fh:
+        yaml.safe_dump(doc, fh, sort_keys=False)
+    print(f"LOCAL host:tcp:{port} {port} {new_url}")
+else:
+    is_ip = False
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        is_ip = True
+        if ip_obj.version == 6:
+            sys.stderr.write(f"dsh-sbx: remote IPv6 kubeconfig server '{host}' is not supported by msb net rules\n")
+            sys.exit(1)
+    except ValueError:
+        pass
+    kind = "REMOTE_IP" if is_ip else "REMOTE_HOST"
+    print(f"{kind} {host}:tcp:{port} {port} {orig_url}")
+PYEOF
+)"
+
+  read -r K8S_KIND K8S_RULE K8S_PORT K8S_EFFECTIVE_URL <<< "$K8S_INFO"
+  echo "[dsh-sbx] WARNING: Selective Kubernetes access ENABLED" >&2
+  echo "[dsh-sbx]   Context : ${K8S_CONTEXT:-<from file>}${K8S_NAMESPACE:+ (ns=${K8S_NAMESPACE})}" >&2
+  echo "[dsh-sbx]   Server  : ${K8S_EFFECTIVE_URL}" >&2
+  echo "[dsh-sbx]   Egress  : allow@${K8S_RULE} (kubeconfig mounted read-only)" >&2
+
+  add_net_rule "$K8S_RULE"
+  MSB_ARGS+=(
+    --mount-file "${TMP_KUBE}:/home/node/.kube/config:ro,uid=1000,gid=1000"
+    -e "KUBECONFIG=/home/node/.kube/config"
+  )
+  if [ "$K8S_KIND" = "REMOTE_HOST" ]; then
+    if [ "$K8S_PORT" = "443" ] && [ "$NO_TLS_INTERCEPT" -eq 0 ]; then
+      NEED_TLS_INTERCEPT=1
+    else
+      NEED_RELAX_STRICT=1
+    fi
+  fi
+fi
+
+# Emit coherent network strictness / TLS intercept flags once across all rules.
+if [ "${#SECRET_SPECS[@]}" -gt 0 ]; then
+  NEED_TLS_INTERCEPT=1
+fi
+if [ "$NEED_TLS_INTERCEPT" -eq 1 ]; then
+  MSB_ARGS+=(--tls-intercept)
+fi
+if [ "$NEED_RELAX_STRICT" -eq 1 ]; then
+  if [ "$DRY_RUN" -eq 0 ]; then
+    echo "[dsh-sbx] warning: enabling --net-strict false (DNS/IP allowlisting for non-443 hostname or --no-tls-intercept)" >&2
+  fi
+  MSB_ARGS+=(--net-strict false)
+fi
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf 'msb'
+  for a in "${MSB_ARGS[@]}" -- /usr/local/bin/dsh-sandbox "$@"; do
+    printf ' %q' "$a"
+  done
+  printf '\n'
+  exit 0
+fi
+
+# Note: do NOT use `exec` when TMP_KUBE is set so the EXIT trap always deletes the temporary kubeconfig.
+if [ -n "$TMP_KUBE" ]; then
+  msb "${MSB_ARGS[@]}" -- /usr/local/bin/dsh-sandbox "$@"
+else
+  exec msb "${MSB_ARGS[@]}" -- /usr/local/bin/dsh-sandbox "$@"
+fi

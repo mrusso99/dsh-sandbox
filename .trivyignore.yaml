@@ -1,0 +1,10 @@
+# Trivy ignore policy (only add time-boxed, justified entries when no upstream fix exists).
+# Docs: https://trivy.dev/docs/latest/configuration/filtering/#trivyignoreyaml
+#
+# vulnerabilities:
+#   - id: CVE-2026-XXXXX
+#     paths:
+#       - usr/bin/example
+#     expired_at: 2027-01-15
+#     statement: "Reason this CVE is unreachable in air-gapped microsandbox"
+vulnerabilities: []

@@ -1,0 +1,84 @@
+# Example host-mounted LLM & provider configuration for DeepSeek Harness (DSH).
+#
+# Copy to `models.patch.yml` (gitignored) and customize for your inference backend
+# (vLLM, llama.cpp / llama-server, Ollama, LiteLLM, LM Studio, Radiance, or remote APIs).
+# Mounted read-only at runtime into `/etc/dsh/models.patch.yml` by `dsh-sbx` —
+# edits apply on the next launch with ZERO Docker image rebuilds.
+#
+# Switch models interactively with `/model` (in `tui` or `web`) or at launch with:
+#   dsh-sbx --model local-fast
+#   dsh-sbx --provider openrouter --model anthropic/claude-sonnet-4-5 \
+#     --secret 'OPENROUTER_API_KEY@openrouter.ai'
+
+- id: llm-pi-ai
+  config:
+    providers:
+      local:
+        displayName: Local LLM (OpenAI-Compatible)
+        apiKeyEnv: LOCAL_LLM_API_KEY
+        api: openai-completions
+        # Host port 8000 is allowed by default in Sandboxfile (`host:tcp:8000`).
+        # For another local port (e.g. Ollama :11434), update Sandboxfile or pass `--allow host:tcp:11434`.
+        baseURL: !!js process.env.LOCAL_LLM_BASE_URL || 'http://host.microsandbox.internal:8000/v1'
+        compat:
+          maxTokensField: max_tokens
+          supportsDeveloperRole: false
+          supportsStore: false
+          thinkingFormat: openai
+        models:
+          # Primary coding / reasoning model served by your local OpenAI-compatible server
+          - id: local-coder
+            name: Local Coder Model
+            contextWindow: 131072
+            maxTokens: 16384
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              off: none
+              low: low
+              high: high
+
+          # Optional secondary / lightweight / vision model
+          - id: local-fast
+            name: Local Fast / Vision Model
+            contextWindow: 131072
+            maxTokens: 16384
+            input:
+              - text
+              - image
+
+      # ── Optional Ollama local provider example ──
+      # Launch with: dsh-sbx --allow host:tcp:11434 --provider ollama --model qwen2.5-coder:32b
+      #
+      # ollama:
+      #   displayName: Ollama (Local)
+      #   apiKeyEnv: LOCAL_LLM_API_KEY
+      #   api: openai-completions
+      #   baseURL: http://host.microsandbox.internal:11434/v1
+      #   models:
+      #     - id: qwen2.5-coder:32b
+      #       name: Qwen 2.5 Coder 32B (Ollama)
+      #       contextWindow: 131072
+      #       maxTokens: 16384
+
+      # ── Optional remote API provider example (API key NEVER enters the VM) ──
+      # Uncomment below, export OPENROUTER_API_KEY on your HOST shell, and launch with:
+      #   dsh-sbx --provider openrouter --model anthropic/claude-sonnet-4-5 \
+      #     --secret 'OPENROUTER_API_KEY@openrouter.ai'
+      #
+      # openrouter:
+      #   displayName: OpenRouter
+      #   apiKeyEnv: OPENROUTER_API_KEY
+      #   api: openai-completions
+      #   baseURL: https://openrouter.ai/api/v1
+      #   models:
+      #     - id: anthropic/claude-sonnet-4-5
+      #       name: Claude Sonnet 4.5 (OpenRouter)
+      #       contextWindow: 200000
+      #       maxTokens: 16384
+
+- id: agent-default-model
+  config:
+    provider: !!js process.env.LOCAL_LLM_PROVIDER || 'local'
+    model: !!js process.env.LOCAL_LLM_MODEL || 'local-coder'

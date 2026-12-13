@@ -1,0 +1,76 @@
+# Default authorized egress allowlist loaded automatically by `dsh-sbx`.
+#
+# Enforced on the HOST outside the KVM microVM by microsandbox (`smoltcp` + `--tls-intercept`,
+# `strict: true`). Every website, domain, raw IP, and DNS lookup NOT listed here is blocked.
+#
+# Security trade-off note:
+#   This full developer profile includes code-hosting/UGC platforms (`api.github.com`,
+#   `raw.githubusercontent.com`, `gitlab.com`, `huggingface.co`) and package registries
+#   over HTTPS :443. A prompt-injected agent with an attacker-embedded PAT can POST
+#   workspace data to those platforms or fetch second-stage scripts via `curl`.
+#   For tighter sessions on sensitive or untrusted repos, use:
+#     dsh-sbx --no-allowlist   (no internet egress; keeps SearXNG/Honcho)
+#     dsh-sbx --airgapped      (disables allowlist, SearXNG, and Honcho -> local LLM :8000 only)
+#     dsh-sbx --no-allowlist --allow-file ./custom-allowlist.txt
+#
+# Syntax (one entry per line; `#` comments and blank lines are ignored):
+#   domain.tld               -> HTTPS only (tcp:443)
+#   *.domain.tld             -> HTTPS only (tcp:443) for subdomains (min 2 labels)
+#   domain.tld:tcp:8443      -> explicit protocol & port
+#   host:tcp:9000            -> explicit host loopback port
+
+# ── Code Hosting & Git ──
+github.com
+api.github.com
+raw.githubusercontent.com
+objects.githubusercontent.com
+codeload.github.com
+release-assets.githubusercontent.com
+gitlab.com
+codeberg.org
+
+# ── Developer Documentation & References ──
+developer.mozilla.org
+docs.rs
+pkg.go.dev
+docs.python.org
+nodejs.org
+typescriptlang.org
+kubernetes.io
+docs.docker.com
+wiki.archlinux.org
+man.archlinux.org
+docs.kernel.org
+learn.microsoft.com
+stackoverflow.com
+api.stackexchange.com
+
+# ── Package Registries (for workspace builds/tests) ──
+registry.npmjs.org
+pypi.org
+files.pythonhosted.org
+crates.io
+static.crates.io
+index.crates.io
+proxy.golang.org
+sum.golang.org
+dl-cdn.alpinelinux.org
+
+# ── Container / OCI Registries (Podman) ──
+registry-1.docker.io
+auth.docker.io
+index.docker.io
+production.cloudflare.docker.com
+production.cloudfront.docker.com
+ghcr.io
+pkg-containers.githubusercontent.com
+registry.k8s.io
+quay.io
+cdn01.quay.io
+cdn02.quay.io
+
+# ── Open-Weight AI & Research ──
+huggingface.co
+cdn-lfs.hf.co
+cdn-lfs-us-1.hf.co
+arxiv.org

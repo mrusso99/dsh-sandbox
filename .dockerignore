@@ -1,0 +1,9 @@
+# Exclude host docs, scripts, services (including local .env), git metadata, and archives
+# from the Docker build context. Only Dockerfile COPY inputs are sent to the daemon.
+*
+!deps/
+!deps/**
+!hardened-base.patch.yml*
+!hardened-tui.patch.yml*
+!hardened-web.patch.yml*
+!dsh-entrypoint.sh

@@ -1,0 +1,97 @@
+# Architecture & Security Model
+
+`dsh-sandbox` isolates **DeepSeek Harness (DSH)** (`@deepseek-ai/dsh`, `@deepseek-harness-tui/dsh-tui`, and `@honcho-ai/dsh-honcho`) inside an ephemeral **KVM microVM** managed by **microsandbox (`msb`)**. Security boundaries are enforced **outside** the agent harness rather than by disabling internal Cordis plugins, preserving full DSH functionality while bounding blast radius.
+
+---
+
+## 1. System Architecture
+
+```mermaid
+flowchart LR
+  subgraph Host["Linux Host (x86_64 + KVM, unprivileged user)"]
+    LLM["Local OpenAI-Compatible LLM\n127.0.0.1:8000"]
+    SearXNG["SearXNG (optional)\n127.0.0.1:8889"]
+    Honcho["Honcho API + Deriver (optional)\n127.0.0.1:8002"]
+    Smoltcp["microsandbox Host Netstack\nsmoltcp + TLS SNI/Host Inspect\n+ --secret Substitution"]
+    FS["Host Project Dir (./)\n+ models.patch.yml (:ro)"]
+  end
+
+  subgraph VM["Ephemeral KVM MicroVM (libkrun, UID 1000:1000, security: restricted)"]
+    Entry["/usr/local/bin/dsh-sandbox\n(dsh-entrypoint.sh)"]
+    DSH["DSH Runtime (Node 24 Alpine)\n/opt/dsh-cli (:ro)\n/opt/dsh-profiles-seed (:ro)"]
+    Workspace["/workspace (virtiofs rw)"]
+    State["Persistent Named Volumes\nor /tmp (--ephemeral-state)"]
+    Entry --> DSH
+    DSH --> Workspace
+    DSH --> State
+  end
+
+  Net["Authorized HTTPS :443\n(egress-allowlist.txt)"]
+
+  DSH -- "virtio-net" --> Smoltcp
+  Smoltcp -- "host:tcp:8000" --> LLM
+  Smoltcp -. "host:tcp:8889" .-> SearXNG
+  Smoltcp -. "host:tcp:8002" .-> Honcho
+  Smoltcp -. "HTTPS :443 (SNI/Host verified)" .-> Net
+  FS -- "virtiofs (RESOLVE_BENEATH)" --> Workspace
+```
+
+### Core Components
+
+| Layer | Mechanism | Purpose |
+|---|---|---|
+| **Compute isolation** | Hardware KVM microVM (`libkrun` + separate guest kernel) | Isolates untrusted model-generated commands and Node.js code from the host kernel, processes, and `$HOME`. |
+| **Filesystem scope** | `virtiofs` (`openat2(RESOLVE_BENEATH)`, `host-perms=mirror`) | Exposes only the caller's working directory at `/workspace` plus read-only `/etc/dsh/models.patch.yml`. Refuses dangerous mounts (`/`, `$HOME`, `/etc`, `/usr`, `/var`). |
+| **Network policy** | Host userspace `smoltcp` (`policy: none`, `strict: true`) | Denies all unlisted domains, raw IPs, LAN/RFC1918, cloud metadata, host ports (`:22`, etc.), and DNS queries outside the explicit allowlist. |
+| **Secret proxying** | `msb --secret ENV@HOST` + `--secret-violation-action block-and-terminate` | Guest only receives `$MSB_<ENV>` placeholder; host substitutes the real secret strictly on matching HTTPS hosts and kills the VM on exfiltration attempts. |
+| **Runtime immutability** | Read-only `/opt/dsh-cli`, `/opt/dsh-profiles-seed`, `/etc/dsh/*.patch.yml` (`root:root 0444`), zero Node package managers | Prevents UID `1000` from tampering with installed harness code or installing arbitrary npm packages at runtime. |
+
+---
+
+## 2. Threat Model
+
+**Adversary:** Prompt-injected instructions, malicious repository contents, or buggy tool calls executing inside the sandboxed DSH session as guest UID `1000`.
+
+### Mitigated Risks
+- **Host filesystem exfiltration / destruction:** Host `$HOME` (`~/.ssh`, `~/.kube`, `~/.gnupg`, `services/.env`) is unreachable inside the microVM. `scripts/dsh-sbx` blocks accidental launches from `/` or `$HOME`.
+- **Host loopback / LAN pivoting:** Only explicitly allowed host loopback ports (`:8000`, plus optional `:8889` / `:8002` or a single minified K8s API port) are reachable via `host.microsandbox.internal`. Host `sshd` (`:22`) and all other ports are refused by `smoltcp`.
+- **Unrestricted internet & telemetry exfiltration:** `session-telemetry-otel` is disabled in `hardened-base.patch.yml` and all non-allowlisted domains, raw IPs, and DNS lookups are blocked at the host firewall.
+- **API key theft:** Remote API keys passed via `--secret` never exist in guest memory or environment variables; attempting to transmit the placeholder to another allowed domain terminates the VM.
+- **Guest privilege escalation:** Default mode runs `security: restricted` (`no_new_privileges`, UID `1000:1000`), and the image contains **no `doas` or `sudo`**. Even when opting into `--containers` (rootless Podman), `dsh-entrypoint.sh` performs one-time boot setup (`mount --make-rshared /` and `chmod 0666 /dev/fuse /dev/net/tun`) and permanently drops to UID `1000:1000` via `su-exec`.
+
+### Residual Risks & Operational Controls
+- **Workspace persistence vectors:** Because `/workspace` (including `.git/`) is mounted read-write, a compromised session can modify `.git/hooks`, `.git/config`, `Makefile`, `package.json`, `.github/workflows/`, `.cargo/config.toml`, `.npmrc`, or `.envrc` that later execute on the host. Always run `./scripts/review-diff.sh` before executing host commands after a session.
+- **Write-capable domains in default `egress-allowlist.txt`:** The default developer allowlist permits HTTPS `:443` to code-hosting/UGC platforms (`api.github.com`, `raw.githubusercontent.com`, `gitlab.com`, `huggingface.co`) and package registries. A prompt injection containing an attacker-supplied PAT can `POST` workspace contents to those platforms or download scripts via `curl`. Trim `egress-allowlist.txt` or pass `dsh-sbx --airgapped` / `--no-allowlist --allow-file <file>` for sensitive or untrusted repositories.
+- **Shared mutable state across sessions:** By default, 6 persistent named volumes (`dsh-sessions`, `dsh-storages`, `dsh-attachments`, `dsh-cache`, `dsh-tui-state`, `dsh-honcho-state`) are shared across workspaces. Use `dsh-sbx --ephemeral-state` (isolating `HOME` and `DSH_HOME` under guest `/tmp`) when reviewing untrusted repos or running concurrent sessions.
+- **Guest inner sandbox (`Landlock`):** Microsandbox's guest kernel (`libkrunfw`) omits Landlock, so `Sandboxfile` sets `DSH_PERMISSION_MODE=danger-full-access` inside the VM and relies on the outer KVM microVM + `virtiofs` + `smoltcp` boundary.
+
+---
+
+## 3. Multi-Stage Image & Runtime Entrypoint
+
+[Dockerfile](../Dockerfile) uses a **2-stage multi-stage build** pinned to the exact `@sha256:` digest of `node:24-alpine`:
+
+1. **Stage 1 (`builder`):** Activates SHA-512 hash-pinned `pnpm` via Corepack (`packageManager` in `deps/cli/package.json`) with BuildKit cache mounts (`dsh-corepack-cache`, `dsh-pnpm-store`), installs `/opt/dsh-cli` (`@deepseek-ai/dsh`, `@honcho-ai/dsh-honcho`) and `/opt/dsh-profiles-seed/dsh-tui` (`@deepseek-harness-tui/dsh-tui`) strictly via `pnpm install --frozen-lockfile --ignore-scripts`, symlinks `/opt/dsh-profiles-seed/node_modules -> /opt/dsh-cli/node_modules`, and removes write bits (`a+rX,a-w`).
+2. **Stage 2 (`runtime`):** Applies `apk upgrade --no-cache`, installs CLI tools (`ripgrep`, `fd`, `bat`, `jq`, `fzf`, `tree`, `git`, `bash`, `curl`, `diffutils`, `patch`, `less`) plus rootless Podman and `kubectl` (zero `doas`/`sudo`/`kind`), strips **all** Node package managers (`npm`, `npx`, `pnpm`, `pnpx`, `corepack`, `yarn`), copies `/opt/dsh-cli` and `/opt/dsh-profiles-seed` once from Stage 1 (zero pnpm store or Corepack cache in runtime layers), installs `/etc/dsh/hardened-*.patch.yml` (`root:root 0444`), and validates all 4 DSH profiles (`tui`, `web`, `headless`, `acp`) through the actual runtime entrypoint at build time.
+
+### Why Shared ESM `node_modules` Matters
+Both `/opt/dsh-profiles-seed/node_modules` (`Dockerfile`) and `$DSH_HOME/profiles/node_modules` (`dsh-entrypoint.sh`) symlink to `/opt/dsh-cli/node_modules` so profile plugins (`dsh-tui`, `@honcho-ai/dsh-honcho`) resolve `@deepseek-ai/cordis` and `@deepseek-ai/schemastery` from the single CLI module instance without `ERR_MODULE_NOT_FOUND` or duplicate-singleton failures.
+
+### Why External Boundaries Replace Disabling Internal Cordis Plugins
+Only `session-telemetry-otel` is disabled in `hardened-base.patch.yml`. Internal rows such as `plugin-manager`, `tool-web`, and `dsh-tui-*` are left enabled because other DSH bundles `inject` them via Cordis (disabling `plugin-manager` breaks `dsh-tui` agent creation). Runtime package installation is blocked structurally by read-only seeds and stripped `npm`/`pnpm`.
+
+---
+
+## 4. Supply-Chain Security & CI/CD
+
+| Artifact | Pinning Mechanism | Automated Updates |
+|---|---|---|
+| Base OCI image (`Dockerfile`) | Exact `@sha256:` digest on both stages | Renovate (`docker-digests` weekly PR) |
+| Companion images (`services/docker-compose.yml`) | 100% prebuilt `@sha256:` digests (zero `build:` blocks) | Renovate (`docker-digests` weekly PR) |
+| GitHub Actions (`.github/workflows/*.yml`) | 40-char commit SHAs + `# vX.Y.Z` comments | Renovate (`github-actions` weekly PR) |
+| `pnpm` binary (`deps/*/package.json`) | Corepack SHA-512 `packageManager` | Renovate |
+| DSH, TUI, Honcho & transitive deps (`deps/*/pnpm-lock.yaml`) | SHA-512 integrity hashes + `--frozen-lockfile --ignore-scripts` (`overrides:` in `pnpm-workspace.yaml`) | Renovate (`deepseek-harness-and-plugins` grouped PR across `versions.env`, `Sandboxfile`, and `deps/`; never auto-merged) |
+| Alpine OS CVEs | `apk upgrade --no-cache` + Trivy OS scan + `project-copacetic/copa-action` (OpenVEX) | `.github/workflows/build-and-scan.yml` (weekly + every PR/push) |
+
+- **CI workflow:**
+  - [build-and-scan.yml](../.github/workflows/build-and-scan.yml): Builds the multi-stage Alpine image (Buildx GHA cache), scans OS CVEs with Trivy, patches fixable OS CVEs with Copacetic, executes `./scripts/test.sh --ci`, enforces a `HIGH,CRITICAL` fixable Trivy gate with SARIF upload to GitHub Security, and publishes to GHCR on `main`. Every Renovate PR triggers this workflow automatically.

@@ -1,0 +1,66 @@
+# ── Secrets, environment files & credentials ──
+.env
+.env.*
+!.env.example
+services/.env
+services/.env.*
+!services/.env.example
+.credentials*
+*.pem
+*.key
+*.crt
+*.p12
+
+# ── Local DSH Cordis overlays & model/provider configs (publish *.example templates) ──
+*.patch.yml
+*.patch.yaml
+!*.patch.yml.example
+!*.patch.yaml.example
+!deps/dsh-tui/cordis.patch.yml
+
+# ── Local overrides, kubeconfigs & custom allowlists ──
+Sandboxfile.local
+egress-allowlist.local.txt
+*.local.yml
+*.local.yaml
+*kubeconfig*
+!scripts/k8s-readonly-kubeconfig.sh
+
+# ── Build, container, microsandbox & security scan artifacts ──
+.pnpm-store/
+node_modules/
+*.tar
+*.tar.gz
+*.msb
+*.img
+*.qcow2
+*.raw
+trivy-*.json
+trivy-*.sarif
+trivy-*.txt
+copa-vex.json
+.dsh-canary-probe.tmp
+agent_created.txt
+
+# ── Python bytecode & virtual environments ──
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+
+# ── Logs, temporary & backup files ──
+*.log
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+
+# ── OS, editor & shell environment files ──
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.direnv/
+.envrc

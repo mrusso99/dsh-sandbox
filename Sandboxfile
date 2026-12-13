@@ -1,0 +1,72 @@
+# Base Microsandbox Sandboxfile for DeepSeek Harness (strict air-gapped floor).
+# Tested with microsandbox v0.8.3 / v0.8.5 on Arch Linux x86_64 + KVM (2026-12-13).
+#
+# Launch via `dsh-sbx` (which mounts ./:/workspace, models.patch.yml :ro, default
+# egress-allowlist.txt, and default SearXNG/Honcho companion services).
+# Running `msb run --conf Sandboxfile` directly gives the strict air-gapped floor
+# (local LLM host:tcp:8000 only).
+
+image: "dsh-sandbox:0.2.2-rc.5"
+pull_policy: never
+
+cpus: 2
+memory: "2G"
+workdir: "/workspace"
+shell: "/bin/bash"
+user: "1000:1000"
+security: restricted
+hostname: "dsh-sandbox"
+
+# Deny-by-default egress floor: allow ONLY host loopback TCP port 8000 (local LLM server).
+# `dsh-sbx` layers egress-allowlist.txt, SearXNG (:8889), and Honcho (:8002) on top unless `--airgapped`.
+network:
+  policy: none
+  allow:
+    - "host:tcp:8000"
+  strict: true
+  max_tcp_connections: 64
+
+# Persistent named volumes ONLY on mutable DSH state subdirs (preserves baked /home/node/.dsh/profiles).
+mounts:
+  - named: dsh-sessions
+    target: "/home/node/.dsh/sessions"
+    create: ensure-exists
+    uid: 1000
+    gid: 1000
+  - named: dsh-storages
+    target: "/home/node/.dsh/storages"
+    create: ensure-exists
+    uid: 1000
+    gid: 1000
+  - named: dsh-attachments
+    target: "/home/node/.dsh/attachments"
+    create: ensure-exists
+    uid: 1000
+    gid: 1000
+  - named: dsh-cache
+    target: "/home/node/.dsh/cache"
+    create: ensure-exists
+    uid: 1000
+    gid: 1000
+  - named: dsh-tui-state
+    target: "/home/node/.dsh-tui"
+    create: ensure-exists
+    uid: 1000
+    gid: 1000
+  - named: dsh-honcho-state
+    target: "/home/node/.honcho"
+    create: ensure-exists
+    uid: 1000
+    gid: 1000
+
+# Minimal runtime env only — do NOT pin LOCAL_LLM_PROVIDER / LOCAL_LLM_BASE_URL / LOCAL_LLM_MODEL here
+# so host-mounted `models.patch.yml` stays the single source of truth (and `dsh-sbx --model/--provider`
+# cleanly overrides per session).
+env:
+  DSH_TELEMETRY_DISABLED: "1"
+  DSH_TUI_LANG: "en"
+  LANG: "en_US.UTF-8"
+  LOCAL_LLM_API_KEY: "local-not-a-secret"
+  DSH_PERMISSION_MODE: "danger-full-access"
+  TERM: "xterm-256color"
+  COLORTERM: "truecolor"
