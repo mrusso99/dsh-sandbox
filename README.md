@@ -108,3 +108,9 @@ docker compose --profile searxng --profile honcho up -d
 | `scripts/k8s-readonly-kubeconfig.sh` & `scripts/review-diff.sh` | Short-lived read-only K8s ServiceAccount generator and post-session persistence-vector scanner |
 | `services/` | 100% prebuilt, `@sha256:`-pinned, capability-hardened Docker Compose stack for SearXNG & Honcho |
 | `.github/workflows/build-and-scan.yml` & `renovate.json` | SHA-pinned CI (Trivy + Copacetic + SARIF + GHCR) and Renovate dependency/digest/version automation |
+
+---
+
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE).
