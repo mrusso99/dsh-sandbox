@@ -33,7 +33,7 @@ root = pathlib.Path(sys.argv[1])
 dsh_ver, tui_ver, honcho_ver = sys.argv[2], sys.argv[3], sys.argv[4]
 
 sbx = yaml.safe_load((root / "Sandboxfile").read_text())
-expected_img = f"dsh-sandbox:{dsh_ver}"
+expected_img = f"ghcr.io/mrusso99/dsh-sandbox:{dsh_ver}"
 assert sbx.get("image") == expected_img, f"Sandboxfile image '{sbx.get('image')}' != '{expected_img}'"
 
 cli_pkg = json.loads((root / "deps/cli/package.json").read_text())
@@ -44,7 +44,7 @@ tui_pkg = json.loads((root / "deps/dsh-tui/package.json").read_text())
 assert tui_pkg["dependencies"]["@deepseek-harness-tui/dsh-tui"] == tui_ver, "deps/dsh-tui/package.json DSH_TUI_VERSION mismatch"
 PYEOF
 
-IMAGE_TAG="${IMAGE_TAG:-dsh-sandbox:${DSH_VERSION}}"
+IMAGE_TAG="${IMAGE_TAG:-ghcr.io/mrusso99/dsh-sandbox:${DSH_VERSION}}"
 MATERIALIZE="${MSB_MATERIALIZE:-all}"
 
 echo "[build] Building hash-pinned multi-stage Alpine image ${IMAGE_TAG} (DSH=${DSH_VERSION}, TUI=${DSH_TUI_VERSION}, HONCHO=${DSH_HONCHO_VERSION})..."

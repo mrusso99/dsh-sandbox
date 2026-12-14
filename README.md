@@ -26,7 +26,8 @@ Hardened, hash-pinned **Alpine Linux (`node:24-alpine`, musl)** KVM microVM sand
 # Optional: customize your local models/providers (gitignored; falls back to .example if omitted)
 cp models.patch.yml.example models.patch.yml
 
-# Build the multi-stage Alpine image and load into microsandbox (only step contacting npm/Alpine)
+# First run auto-pulls ghcr.io/mrusso99/dsh-sandbox:<DSH_VERSION> (`pull_policy: missing`),
+# or build locally and load into microsandbox (required for custom local hardened-*.patch.yml overrides):
 ./scripts/build.sh
 
 # Optional: add a shell alias

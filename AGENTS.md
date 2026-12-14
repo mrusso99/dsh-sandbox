@@ -47,7 +47,7 @@ Respect these rules strictly on every change:
 | `models.patch.yml.example` | Tracked LLM & provider template (copy to gitignored `models.patch.yml`, mounted `:ro` -> `/etc/dsh/models.patch.yml`) | No |
 | `egress-allowlist.txt` | Default authorized HTTPS (`:443`) egress domain allowlist loaded by `scripts/dsh-sbx` | No |
 | `scripts/dsh-sbx` | Primary fail-closed microsandbox launcher (`--resume`, `--model`, `--provider`, `--secret`, `--allow`, `--allow-file`, `--airgapped`, `--ephemeral-state`, `--web-port`, `--containers`, `--k8s-*`, `--dry-run`) | No |
-| `scripts/build.sh` | Verifies version parity, builds `dsh-sandbox:<DSH_VERSION>` (`--no-cache` supported), and loads into `msb` (handles `msb 0.8.3` & `0.8.5+`) | No |
+| `scripts/build.sh` | Verifies version parity, builds `ghcr.io/mrusso99/dsh-sandbox:<DSH_VERSION>` (`--no-cache` supported), and loads into `msb` (handles `msb 0.8.3` & `0.8.5+`) | No |
 | `scripts/test.sh` | Multi-tier regression suite (`--static`, `--msb`, `--ci`, `--all`) | No |
 | `scripts/canary.sh` + `scripts/canary_guest.mjs` | Live guest boundary isolation canary | No |
 | `scripts/k8s-readonly-kubeconfig.sh` | Generates short-lived namespace-scoped read-only ServiceAccount kubeconfig (no `secrets`, no write/`exec`) | No |

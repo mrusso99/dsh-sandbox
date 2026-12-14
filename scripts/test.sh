@@ -17,7 +17,7 @@ ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 source "${ROOT_DIR}/versions.env"
 
 MODE="default"
-IMAGE_REF="dsh-sandbox:${DSH_VERSION}"
+IMAGE_REF="ghcr.io/mrusso99/dsh-sandbox:${DSH_VERSION}"
 
 case "${1:-}" in
   ""|--msb) MODE="msb" ;;
@@ -155,7 +155,7 @@ tui_v = versions["DSH_TUI_VERSION"]
 honcho_v = versions["DSH_HONCHO_VERSION"]
 
 sbx = yaml.safe_load((root / "Sandboxfile").read_text())
-assert sbx.get("image") == f"dsh-sandbox:{dsh_v}", f"Sandboxfile image mismatch: {sbx.get('image')}"
+assert sbx.get("image") == f"ghcr.io/mrusso99/dsh-sandbox:{dsh_v}", f"Sandboxfile image mismatch: {sbx.get('image')}"
 
 cli_pkg = json.loads((root / "deps/cli/package.json").read_text())
 assert cli_pkg["dependencies"]["@deepseek-ai/dsh"] == dsh_v
@@ -223,7 +223,7 @@ PYEOF
 import pathlib, sys, yaml
 root = pathlib.Path(sys.argv[1])
 sbx = yaml.safe_load((root / "Sandboxfile").read_text())
-assert sbx.get("pull_policy") == "never", "pull_policy must be never"
+assert sbx.get("pull_policy") == "missing", "pull_policy must be missing"
 assert sbx.get("user") == "1000:1000", "user must be 1000:1000"
 assert sbx.get("security") == "restricted", "security must be restricted"
 net = sbx.get("network", {})

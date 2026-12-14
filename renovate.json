@@ -41,7 +41,7 @@
       "description": "Keep Sandboxfile image tag aligned with @deepseek-ai/dsh",
       "managerFilePatterns": ["/^Sandboxfile$/"],
       "matchStrings": [
-        "image:\\s*\"dsh-sandbox:(?<currentValue>[^\"]+)\""
+        "image:\\s*\"(?:ghcr\\.io/[^/]+/)?dsh-sandbox:(?<currentValue>[^\"]+)\""
       ],
       "depNameTemplate": "@deepseek-ai/dsh",
       "datasourceTemplate": "npm"
