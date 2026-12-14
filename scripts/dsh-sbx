@@ -73,7 +73,7 @@ ROOT_DISK="${DSH_ROOT_DISK:-20G}"
 FLAT_DISK_SIZE="${DSH_FLAT_DISK_SIZE:-${ROOT_DISK}}"
 
 usage() {
-  sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
@@ -179,6 +179,8 @@ case "$SECRET_ACTION" in
     exit 2 ;;
 esac
 validate_port "web" "$WEB_PORT"
+validate_port "SearXNG" "$SEARXNG_PORT"
+validate_port "MCP SearXNG" "$MCP_SEARXNG_PORT"
 
 if [ "${#SECRET_SPECS[@]}" -gt 0 ] && [ "$NO_TLS_INTERCEPT" -eq 1 ]; then
   echo "dsh-sbx: --secret requires TLS interception and cannot be combined with --no-tls-intercept" >&2

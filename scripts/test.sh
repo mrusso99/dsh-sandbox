@@ -94,6 +94,8 @@ required_yaml = [
     "hardened-web.patch.yml.example",
     "deps/dsh-tui/cordis.patch.yml",
     ".trivyignore.yaml",
+    "services/docker-compose.yml",
+    "services/searxng/settings.yml",
     "deps/cli/pnpm-workspace.yaml",
     "deps/dsh-tui/pnpm-workspace.yaml",
     ".github/workflows/build-and-scan.yml",

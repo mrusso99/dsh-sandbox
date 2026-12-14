@@ -67,6 +67,16 @@
     },
     {
       "customType": "regex",
+      "description": "Keep pnpm-workspace.yaml wildcard @deepseek-ai/dsh-* exclude aligned with @deepseek-ai/dsh",
+      "managerFilePatterns": ["/^deps/cli/pnpm-workspace\\.yaml$/"],
+      "matchStrings": [
+        "'@deepseek-ai/dsh-\\*@(?<currentValue>[^']+)'"
+      ],
+      "depNameTemplate": "@deepseek-ai/dsh",
+      "datasourceTemplate": "npm"
+    },
+    {
+      "customType": "regex",
       "description": "Track pinned Copacetic CLI version inside GitHub Actions workflows",
       "managerFilePatterns": ["/^\\.github/workflows/.*\\.ya?ml$/"],
       "matchStrings": [
@@ -86,8 +96,8 @@
       "automerge": false
     },
     {
-      "description": "Group Docker base SHA-256 digest updates weekly",
-      "matchManagers": ["dockerfile"],
+      "description": "Group Docker base & companion service SHA-256 digest updates weekly",
+      "matchManagers": ["dockerfile", "docker-compose"],
       "groupName": "docker-digests",
       "labels": ["docker", "dependencies"],
       "automerge": false
