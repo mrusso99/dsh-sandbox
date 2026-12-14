@@ -107,3 +107,9 @@ When your local inference backend is stopped, run [scripts/mock_llama_server.py]
 - **`dsh-sbx` refuses to launch from `~` or `/`:** Intentional safety guard preventing accidental read-write mount of `$HOME` or system directories. `cd` into a project directory first (or set `DSH_ALLOW_DANGEROUS_MOUNT=1` if truly intended).
 - **Companion service notes on startup:** If you aren't running SearXNG (`:8889`) or Honcho (`:8002`), pass `--no-searxng`, `--no-honcho`, or `--airgapped` (or start `services/docker-compose.yml`).
 - **`dsh-sbx --dry-run ...`:** Use `--dry-run` to inspect the exact `msb` command line and `--net-rule` flags before launching.
+- **`failed to exec "/usr/local/bin/dsh-sandbox" → Exec format error (ENOEXEC)` on Apple silicon:** The cached image is the wrong architecture (an amd64-only publish pulled on an arm64 host). Build for this host and load it under the Sandboxfile tag, which replaces the stale entry:
+  ```bash
+  msb image rm ghcr.io/mrusso99/dsh-sandbox:<DSH_VERSION>
+  ./scripts/build.sh          # auto-detects podman/docker + linux/arm64
+  ```
+  Once CI has published the multi-arch manifest list (`:<ver>`, `:sha-<commit>`, `:latest`), plain `msb pull` resolves the right platform by itself.

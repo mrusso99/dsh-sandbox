@@ -1,4 +1,4 @@
-name: Build, Copa Patch & Trivy Scan Alpine DSH Image
+name: Build, Copa Patch & Trivy Scan Alpine DSH Image (multi-arch)
 
 on:
   pull_request:
@@ -54,8 +54,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # One job per architecture, each on a NATIVE runner (no QEMU): build -> Trivy OS scan ->
+  # Copacetic patch -> container regression suite -> Trivy High/Critical gate -> push :<ver>-<arch>.
   build-patch-scan:
-    runs-on: ubuntu-latest
+    name: build-patch-scan (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    outputs:
+      dsh_version: ${{ steps.ver.outputs.dsh_version }}
     permissions:
       contents: read
       packages: write
@@ -67,24 +82,30 @@ jobs:
       - name: Set up Docker Buildx (SHA-pinned)
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Resolve pinned DSH version & image tags
+      - name: Resolve pinned DSH version & per-arch image tags
         id: ver
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           source versions.env
-          echo "dsh_version=${DSH_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "image_local=dsh-sandbox:${DSH_VERSION}" >> "$GITHUB_OUTPUT"
           REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
-          echo "ghcr_image=ghcr.io/${REPO_LOWER}" >> "$GITHUB_OUTPUT"
+          {
+            echo "dsh_version=${DSH_VERSION}"
+            echo "arch=${ARCH}"
+            echo "image_local=dsh-sandbox:${DSH_VERSION}-${ARCH}"
+            echo "ghcr_image=ghcr.io/${REPO_LOWER}"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Build Alpine DSH image (SHA-pinned)
+      - name: Build Alpine DSH image for ${{ matrix.platform }} (SHA-pinned)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          platforms: ${{ matrix.platform }}
           load: true
           no-cache: ${{ github.event_name == 'schedule' || inputs.no_cache == true }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=dsh-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=dsh-${{ matrix.arch }}
           tags: ${{ steps.ver.outputs.image_local }}
 
       - name: Trivy OS scan for Copacetic (SHA-pinned)
@@ -105,14 +126,18 @@ jobs:
           echo "count=${COUNT}" >> "$GITHUB_OUTPUT"
           echo "Trivy detected ${COUNT} fixable OS vulnerability/vulnerabilities."
 
+      # copa-action's own image is amd64-ONLY (`deb [arch=amd64]` + `copa_*_linux_amd64.tar.gz`),
+      # so it cannot run on the arm64 runner. In practice `apk upgrade --no-cache` already installs
+      # every fixable OS package at build time, leaving Trivy nothing to patch; when it does find
+      # fixable HIGH/CRITICAL on arm64 the gate below fails closed rather than publishing unpatched.
       - name: Patch Alpine OS vulnerabilities with Copacetic (SHA-pinned)
-        if: steps.check_os_vulns.outputs.count != '0'
+        if: steps.check_os_vulns.outputs.count != '0' && matrix.arch == 'amd64'
         id: copa
         uses: project-copacetic/copa-action@3843e22efdca421adb37aa8dec103a0f1db68544 # v1.2.1
         with:
           image: ${{ steps.ver.outputs.image_local }}
           image-report: trivy-os-report.json
-          patched-tag: ${{ steps.ver.outputs.dsh_version }}-patched
+          patched-tag: ${{ steps.ver.outputs.dsh_version }}-patched-${{ matrix.arch }}
           copa-version: '0.15.0'
           format: openvex
           output: copa-vex.json
@@ -164,7 +189,7 @@ jobs:
           exit-code: '1'
 
       - name: Trivy scan — DSH & dsh-tui lockfiles (SARIF)
-        if: always()
+        if: always() && matrix.arch == 'amd64'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
@@ -181,7 +206,7 @@ jobs:
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: trivy-image.sarif
-          category: trivy-alpine-image
+          category: trivy-alpine-image-${{ matrix.arch }}
 
       - name: Upload DSH lockfiles Trivy SARIF to GitHub Security (SHA-pinned)
         if: always() && hashFiles('trivy-deps.sarif') != ''
@@ -198,17 +223,52 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push audited, Copa-patched & Trivy-verified image to GHCR on main
+      - name: Push audited, Copa-patched & Trivy-verified image for ${{ matrix.arch }}
         if: success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         env:
           SRC: ${{ steps.final_img.outputs.ref }}
           DST: ${{ steps.ver.outputs.ghcr_image }}
           VER: ${{ steps.ver.outputs.dsh_version }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          docker tag "${SRC}" "${DST}:${VER}"
-          docker tag "${SRC}" "${DST}:sha-${GITHUB_SHA}"
-          docker tag "${SRC}" "${DST}:latest"
-          docker push "${DST}:${VER}"
-          docker push "${DST}:sha-${GITHUB_SHA}"
-          docker push "${DST}:latest"
+          docker tag "${SRC}" "${DST}:${VER}-${ARCH}"
+          docker push "${DST}:${VER}-${ARCH}"
+
+  # Combine the per-arch images into ONE multi-arch manifest list, so `msb` / `docker pull`
+  # resolves the matching platform automatically (linux/amd64 on x86_64 Linux+KVM, linux/arm64
+  # on Apple-silicon macOS).
+  publish-multiarch:
+    name: publish multi-arch manifest list
+    needs: build-patch-scan
+    if: success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Set up Docker Buildx (SHA-pinned)
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR (SHA-pinned)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge linux/amd64 + linux/arm64 into multi-arch tags
+        env:
+          REPO: ${{ github.repository }}
+          VER: ${{ needs.build-patch-scan.outputs.dsh_version }}
+        run: |
+          set -euo pipefail
+          REPO_LOWER="$(echo "${REPO}" | tr '[:upper:]' '[:lower:]')"
+          DST="ghcr.io/${REPO_LOWER}"
+          docker buildx imagetools create \
+            -t "${DST}:${VER}" \
+            -t "${DST}:sha-${GITHUB_SHA}" \
+            -t "${DST}:latest" \
+            "${DST}:${VER}-amd64" \
+            "${DST}:${VER}-arm64"
+          docker buildx imagetools inspect "${DST}:${VER}"

@@ -19,6 +19,14 @@ source "${ROOT_DIR}/versions.env"
 MODE="default"
 IMAGE_REF="ghcr.io/mrusso99/dsh-sandbox:${DSH_VERSION}"
 
+# Container engine for the --ci tier: docker when available, else podman (override: DSH_CONTAINER_ENGINE).
+CI_ENGINE=""
+for candidate in "${DSH_CONTAINER_ENGINE:-}" docker podman; do
+  if [ -n "$candidate" ] && command -v "$candidate" >/dev/null 2>&1; then CI_ENGINE="$candidate"; break; fi
+done
+# `run_check ... bash -c '...'` subshells read it from the environment.
+export CI_ENGINE
+
 case "${1:-}" in
   ""|--msb) MODE="msb" ;;
   --static) MODE="static" ;;
@@ -437,8 +445,14 @@ PYEOF
 run_ci_tests() {
   echo "==> Tier 2: Container Hardening, 4-Profile Patch & Mock-LLM E2E (${IMAGE_REF})"
 
+  if [ -z "$CI_ENGINE" ]; then
+    skip "Container runtime tests (neither 'docker' nor 'podman' found; set DSH_CONTAINER_ENGINE)"
+    return 0
+  fi
+  echo "    engine: ${CI_ENGINE}"
+
   run_check "Runtime UID 1000, zero package managers, read-only seeds, shared symlink, CLI tools" \
-    docker run --rm --network=none --entrypoint /bin/sh \
+    "${CI_ENGINE}" run --rm --network=none --entrypoint /bin/sh \
       -v "${ROOT_DIR}/models.patch.yml.example:/etc/dsh/models.patch.yml:ro" \
       "${IMAGE_REF}" -c '
         set -eu
@@ -468,7 +482,7 @@ run_ci_tests() {
 
   run_check "Entrypoint UID-0 privilege drop (always drops to UID 1000, zero doas/sudo)" bash -c '
     set -euo pipefail
-    OUT1="$(docker run --rm --network=none --user 0:0 "'"${IMAGE_REF}"'" /bin/sh -c "
+    OUT1="$("${CI_ENGINE}" run --rm --network=none --user 0:0 "'"${IMAGE_REF}"'" /bin/sh -c "
       echo UID=\$(id -u)
       ! command -v doas && echo NO_DOAS_OK
     ")"
@@ -477,7 +491,7 @@ run_ci_tests() {
   '
 
   run_check "DSH 4-profile hardening patch regression + models.patch.yml.example layering" \
-    docker run --rm --network=none --entrypoint /bin/sh \
+    "${CI_ENGINE}" run --rm --network=none --entrypoint /bin/sh \
       -v "${ROOT_DIR}/models.patch.yml.example:/etc/dsh/models.patch.yml:ro" \
       "${IMAGE_REF}" -c '
         set -eu
@@ -519,7 +533,7 @@ JSEOF
     # Test 1: !!js expression fallback edited in models.patch.yml
     sed "s/local-coder/local-fast/g" "'"${ROOT_DIR}"'/models.patch.yml.example" > "$TMP_MODELS"
     chmod 0644 "$TMP_MODELS"
-    OUT1="$(docker run --rm --network=none --entrypoint /bin/sh \
+    OUT1="$("${CI_ENGINE}" run --rm --network=none --entrypoint /bin/sh \
       -v "${TMP_MODELS}:/etc/dsh/models.patch.yml:ro" \
       "'"${IMAGE_REF}"'" -c "
         mkdir -p /tmp/stub
@@ -537,7 +551,7 @@ JSEOF
     model: my-custom-model
 MEOF
     chmod 0644 "$TMP_MODELS"
-    OUT2="$(docker run --rm --network=none --entrypoint /bin/sh \
+    OUT2="$("${CI_ENGINE}" run --rm --network=none --entrypoint /bin/sh \
       -v "${TMP_MODELS}:/etc/dsh/models.patch.yml:ro" \
       "'"${IMAGE_REF}"'" -c "
         mkdir -p /tmp/stub
@@ -549,7 +563,7 @@ MEOF
   '
 
   run_check "Real ESM plugin & agent activation across tui & web (zero startup/import errors)" \
-    docker run --rm --network=none --entrypoint /bin/sh \
+    "${CI_ENGINE}" run --rm --network=none --entrypoint /bin/sh \
       -v "${ROOT_DIR}/models.patch.yml.example:/etc/dsh/models.patch.yml:ro" \
       -e HONCHO_BASE_URL=http://127.0.0.1:8002 \
       -e HONCHO_API_KEY=local-not-a-secret \
@@ -584,7 +598,7 @@ MEOF
       '
 
   run_check "End-to-end offline mock-LLM headless streaming + bash tool execution (--network=none)" \
-    docker run --rm --network=none --entrypoint /bin/sh \
+    "${CI_ENGINE}" run --rm --network=none --entrypoint /bin/sh \
       -v "${ROOT_DIR}/models.patch.yml.example:/etc/dsh/models.patch.yml:ro" \
       -e LOCAL_LLM_PROVIDER=local \
       -e LOCAL_LLM_BASE_URL=http://127.0.0.1:18000/v1 \

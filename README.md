@@ -16,7 +16,7 @@ Hardened, hash-pinned **Alpine Linux (`node:24-alpine`, musl)** KVM microVM sand
 ## Quick Start
 
 ### Prerequisites
-- Linux `x86_64` with `/dev/kvm` access
+- Linux `x86_64`/`arm64` with `/dev/kvm` access, or Apple-silicon macOS (microsandbox's Hypervisor.framework backend) — the published image is a **multi-arch manifest list** (`linux/amd64` + `linux/arm64`), so `msb` pulls the matching platform automatically
 - **Docker** (used for building the OCI image, running `--ci` tests, and optional companion services)
 - **microsandbox (`msb v0.8.5+`)** ([superradcompany/microsandbox](https://github.com/superradcompany/microsandbox))
 
@@ -26,9 +26,13 @@ Hardened, hash-pinned **Alpine Linux (`node:24-alpine`, musl)** KVM microVM sand
 # Optional: customize your local models/providers (gitignored; falls back to .example if omitted)
 cp models.patch.yml.example models.patch.yml
 
+# On Apple silicon (arm64) build locally once: the published tag only resolves to linux/arm64
+# after CI publishes the multi-arch manifest list, and an amd64-only pull fails with ENOEXEC.
 # First run auto-pulls ghcr.io/mrusso99/dsh-sandbox:<DSH_VERSION> (`pull_policy: missing`),
 # or build locally and load into microsandbox (required for custom local hardened-*.patch.yml overrides):
-./scripts/build.sh
+./scripts/build.sh                      # auto-detects engine (docker/podman) and arch
+# ./scripts/build.sh --platform linux/arm64          # force one platform
+# ./scripts/build.sh --platform linux/amd64,linux/arm64 --push   # multi-arch manifest list (registry only)
 
 # Optional: add a shell alias
 alias dsh-sbx="$PWD/scripts/dsh-sbx"

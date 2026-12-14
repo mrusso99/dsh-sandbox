@@ -1,4 +1,7 @@
 # Hardened, hash-pinned multi-stage Alpine Linux image for DeepSeek Harness (DSH).
+# - MULTI-ARCH: the pinned `node:24-alpine@sha256:...` digest is an OCI image INDEX covering
+#   linux/amd64 + linux/arm64 (+s390x), so the same Dockerfile builds for x86_64 Linux/KVM hosts
+#   and Apple-silicon macOS. CI builds both natively and publishes one manifest list.
 # - Both builder and runtime stages pin the exact SHA-256 base digest (auto-updated by Renovate)
 # - Multi-stage build keeps Corepack/pnpm caches and stores completely out of runtime layers
 # - Alpine OS packages patched via `apk upgrade --no-cache` (use `./scripts/build.sh --no-cache` for fresh OS patches)
@@ -11,6 +14,9 @@
 # Stage 1: Dependency Builder (SHA-512 pinned Corepack + pnpm lockfile install)
 # ============================================================================
 FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS builder
+
+# BuildKit-provided platform architecture (amd64 / arm64) for the arch-specific native step below.
+ARG TARGETARCH
 
 ENV COREPACK_HOME=/opt/corepack-cache \
     NODE_ENV=production \
@@ -27,6 +33,24 @@ RUN --mount=type=cache,id=dsh-corepack-cache,target=/opt/corepack-cache \
     && corepack prepare "$(node -p 'require("/opt/dsh-cli/package.json").packageManager')" --activate \
     && pnpm --dir /opt/dsh-cli install --frozen-lockfile --ignore-scripts \
     && pnpm --dir /opt/dsh-profiles-seed/dsh-tui install --frozen-lockfile --ignore-scripts \
+    # node-pty's prebuilt linux-arm64 `pty.node` is dynamically linked against glibc
+    # (`ld-linux-aarch64.so.1`), which cannot be loaded on musl — and DSH's bash tool needs it
+    # (without it the tool spawn aborts with `std::system_error`). Its linux-x64 prebuild is fine.
+    # Rebuild it from the vendored sources with the node-gyp bundled in the SHA-pinned base image
+    # (no extra packages fetched), then drop the toolchain again.
+    && if [ "$TARGETARCH" = "arm64" ]; then \
+         apk add --no-cache --virtual .pty-build python3 make g++ \
+         && ( cd /opt/dsh-cli/node_modules/node-pty \
+              && node /usr/local/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild --nodedir=/usr/local ) \
+         && rm -rf /opt/dsh-cli/node_modules/node-pty/build/Release/obj.target \
+         && apk del .pty-build; \
+       fi \
+    # koffi ships a glibc and a musl prebuild and its loader tries the glibc one first.
+    # On musl the glibc linux-arm64 build ABORTS the process (C++ static init throws
+    # `std::system_error` outside any JS try/catch) instead of throwing a catchable error,
+    # so the loader never reaches the working `musl_arm64` build and DSH's bash tool dies.
+    # This image is musl-only, so drop the glibc variant and let koffi load musl_*.
+    && rm -rf /opt/dsh-cli/node_modules/@koromix/koffi-linux-*/linux_* \
     && ln -sfn /opt/dsh-cli/node_modules /opt/dsh-profiles-seed/node_modules \
     && chmod -R a+rX,a-w /opt/dsh-cli /opt/dsh-profiles-seed
 

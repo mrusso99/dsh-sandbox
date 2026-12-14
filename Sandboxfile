@@ -1,5 +1,6 @@
 # Base Microsandbox Sandboxfile for DeepSeek Harness (strict air-gapped floor).
-# Tested with microsandbox v0.8.3 / v0.8.5 on Arch Linux x86_64 + KVM (2026-12-13).
+# Tested with microsandbox v0.8.3 / v0.8.5 on Arch Linux x86_64 + KVM and on Apple-silicon
+# macOS (linux/arm64 image) (2026-12-13/14).
 #
 # Launch via `dsh-sbx` (which mounts ./:/workspace, models.patch.yml :ro, default
 # egress-allowlist.txt, and default SearXNG/Honcho companion services).

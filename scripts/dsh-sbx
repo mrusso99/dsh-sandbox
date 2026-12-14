@@ -240,10 +240,13 @@ if [ "$ALLOW_REGISTRIES" -eq 1 ]; then
   )
 fi
 
+# Mount the CALLER's directory (resolved through symlinks, so a symlinked cwd such as /tmp or
+# /var/folders is handed to msb as its real path) read-write at /workspace.
+echo "[dsh-sbx] workspace: ${REAL_PWD} -> /workspace (rw)" >&2
 MSB_ARGS=(
   run
   --conf "$SANDBOXFILE"
-  --mount-dir './:/workspace:rw,uid=1000,gid=1000,host-perms=mirror'
+  --mount-dir "${REAL_PWD}:/workspace:rw,uid=1000,gid=1000,host-perms=mirror"
 )
 
 # ── Isolated ephemeral guest state (never touches shared named volumes) ──
@@ -335,14 +338,16 @@ fi
 # ── Opt-in authorized egress whitelist (--allow / --allow-file / --allow-registries) ──
 NEED_TLS_INTERCEPT=0
 NEED_RELAX_STRICT=0
-declare -A SEEN_RULES=()
+# Newline-delimited dedup set (portable to bash 3.2, which has no `declare -A`).
+SEEN_RULES=""
 
 add_net_rule() {
   local rule="$1"
-  if [ -z "${SEEN_RULES[$rule]+x}" ]; then
-    SEEN_RULES["$rule"]=1
-    MSB_ARGS+=(--net-rule "allow@${rule}")
-  fi
+  case "$SEEN_RULES" in
+    *$'\n'"$rule"$'\n'*) return 0 ;;
+  esac
+  SEEN_RULES+="$rule"$'\n'
+  MSB_ARGS+=(--net-rule "allow@${rule}")
 }
 
 if [ "${#ALLOW_ENDPOINTS[@]}" -gt 0 ]; then

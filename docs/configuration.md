@@ -145,11 +145,12 @@ cd services
 cp .env.example .env
 # Generate a real 32-byte hex secret for SEARXNG_SECRET (required — Compose fails fast if unset):
 sed -i "s/replace-with-openssl-rand-hex-32/$(openssl rand -hex 32)/" .env
-# Adjust LLM_MODEL (and optionally HONCHO_DERIVER_MODEL / HONCHO_SUMMARY_MODEL to reduce GPU contention)
-docker compose --profile searxng --profile honcho up -d
+# Adjust LLM_BASE_URL / LLM_MODEL (and optionally HONCHO_DERIVER_MODEL / HONCHO_SUMMARY_MODEL to reduce GPU contention)
+docker compose --profile searxng --profile honcho up -d   # or: podman compose … (macOS/Linux without Docker)
 ```
 
 - `honcho-api` runs `alembic upgrade head` idempotently before starting FastAPI, and both `honcho-api` and `honcho-deriver` run with `cap_drop: [ALL]`, `no-new-privileges:true`, `read_only: true`, and memory/PID caps.
+- **Portability:** Honcho is *bridged* (never `network_mode: host`, which on macOS only means the podman/Desktop VM): the API is published on `127.0.0.1:8002`, it reaches Postgres/Redis by service DNS, and reaches a host-side LLM through `host.docker.internal` (`extra_hosts: host-gateway`). Point `LLM_BASE_URL` in `services/.env` at whatever the deriver should use — a local server on `:8000` or a remote gateway (plus `LLM_OPENAI_API_KEY` for an authenticated one).
 - Disable either service per session with `--no-searxng`, `--no-honcho`, or `--airgapped`.
 - If you point Honcho at a remote authenticated endpoint, `dsh-sbx` refuses to pass a real `HONCHO_API_KEY` via plain `-e` env vars (use `--secret` instead).
 

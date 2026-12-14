@@ -2,8 +2,10 @@
 # 100% official prebuilt OCI images, SHA-256 digest-pinned (auto-updated by Renovate; ZERO builds!).
 # All services bind strictly to 127.0.0.1 avoiding common local dev/LLM ports (8000, 8080, 8888):
 #   - 8889: SearXNG (JSON API enabled, consumed via $SEARXNG_URL)
-#   - 8002: Honcho API (FastAPI, network_mode: host -> reaches local LLM directly on 127.0.0.1:8000;
-#           consumed directly by the native `@honcho-ai/dsh-honcho` Cordis plugin inside DSH)
+#   - 8002: Honcho API (FastAPI, published 127.0.0.1:8002 -> reachable from macOS/Linux alike and
+#           consumed directly by the native `@honcho-ai/dsh-honcho` Cordis plugin inside DSH).
+#           Containers reach a host-side LLM through `host.docker.internal` (extra_hosts host-gateway)
+#           instead of `network_mode: host`, which on macOS only means the podman/Desktop VM.
 #   - 5433: Honcho PostgreSQL + pgvector (127.0.0.1 only)
 #   - 6380: Honcho Redis (127.0.0.1 only)
 
@@ -13,42 +15,42 @@
 x-honcho-env: &honcho-env
   PYTHONDONTWRITEBYTECODE: "1"
   HONCHO_API_PORT: ${HONCHO_API_PORT:-8002}
-  DB_CONNECTION_URI: postgresql+psycopg://honcho:${HONCHO_DB_PASSWORD:-honcho-local-only}@127.0.0.1:${HONCHO_DB_PORT:-5433}/honcho
-  CACHE_URL: redis://127.0.0.1:${HONCHO_REDIS_PORT:-6380}/0?suppress=true
+  DB_CONNECTION_URI: postgresql+psycopg://honcho:${HONCHO_DB_PASSWORD:-honcho-local-only}@honcho-db:5432/honcho
+  CACHE_URL: redis://honcho-redis:6379/0?suppress=true
   CACHE_ENABLED: "true"
   AUTH_USE_AUTH: "false"
   TELEMETRY_ENABLED: "false"
   SENTRY_ENABLED: "false"
   EMBED_MESSAGES: "false"
-  LLM_OPENAI_API_KEY: local-not-a-secret
+  LLM_OPENAI_API_KEY: ${LLM_OPENAI_API_KEY:-local-not-a-secret}
   DERIVER_MODEL_CONFIG__TRANSPORT: openai
   DERIVER_MODEL_CONFIG__MODEL: ${HONCHO_DERIVER_MODEL:-${LLM_MODEL:-local-coder}}
-  DERIVER_MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://127.0.0.1:8000/v1}
+  DERIVER_MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8000/v1}
   DERIVER_MODEL_CONFIG__STRUCTURED_OUTPUT_MODE: json_object
   SUMMARY_MODEL_CONFIG__TRANSPORT: openai
   SUMMARY_MODEL_CONFIG__MODEL: ${HONCHO_SUMMARY_MODEL:-${LLM_MODEL:-local-coder}}
-  SUMMARY_MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://127.0.0.1:8000/v1}
+  SUMMARY_MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8000/v1}
   DREAM_DEDUCTION_MODEL_CONFIG__TRANSPORT: openai
   DREAM_DEDUCTION_MODEL_CONFIG__MODEL: ${HONCHO_DERIVER_MODEL:-${LLM_MODEL:-local-coder}}
-  DREAM_DEDUCTION_MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://127.0.0.1:8000/v1}
+  DREAM_DEDUCTION_MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8000/v1}
   DREAM_INDUCTION_MODEL_CONFIG__TRANSPORT: openai
   DREAM_INDUCTION_MODEL_CONFIG__MODEL: ${HONCHO_DERIVER_MODEL:-${LLM_MODEL:-local-coder}}
-  DREAM_INDUCTION_MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://127.0.0.1:8000/v1}
+  DREAM_INDUCTION_MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8000/v1}
   DIALECTIC_LEVELS__minimal__MODEL_CONFIG__TRANSPORT: openai
   DIALECTIC_LEVELS__minimal__MODEL_CONFIG__MODEL: ${LLM_MODEL:-local-coder}
-  DIALECTIC_LEVELS__minimal__MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://127.0.0.1:8000/v1}
+  DIALECTIC_LEVELS__minimal__MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8000/v1}
   DIALECTIC_LEVELS__low__MODEL_CONFIG__TRANSPORT: openai
   DIALECTIC_LEVELS__low__MODEL_CONFIG__MODEL: ${LLM_MODEL:-local-coder}
-  DIALECTIC_LEVELS__low__MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://127.0.0.1:8000/v1}
+  DIALECTIC_LEVELS__low__MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8000/v1}
   DIALECTIC_LEVELS__medium__MODEL_CONFIG__TRANSPORT: openai
   DIALECTIC_LEVELS__medium__MODEL_CONFIG__MODEL: ${LLM_MODEL:-local-coder}
-  DIALECTIC_LEVELS__medium__MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://127.0.0.1:8000/v1}
+  DIALECTIC_LEVELS__medium__MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8000/v1}
   DIALECTIC_LEVELS__high__MODEL_CONFIG__TRANSPORT: openai
   DIALECTIC_LEVELS__high__MODEL_CONFIG__MODEL: ${LLM_MODEL:-local-coder}
-  DIALECTIC_LEVELS__high__MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://127.0.0.1:8000/v1}
+  DIALECTIC_LEVELS__high__MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8000/v1}
   DIALECTIC_LEVELS__max__MODEL_CONFIG__TRANSPORT: openai
   DIALECTIC_LEVELS__max__MODEL_CONFIG__MODEL: ${LLM_MODEL:-local-coder}
-  DIALECTIC_LEVELS__max__MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://127.0.0.1:8000/v1}
+  DIALECTIC_LEVELS__max__MODEL_CONFIG__OVERRIDES__BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8000/v1}
 
 services:
   # ── SearXNG (local JSON meta-search proxy exposed to DSH via $SEARXNG_URL) ──
@@ -169,12 +171,15 @@ services:
   honcho-api:
     profiles: ["honcho"]
     image: ghcr.io/plastic-labs/honcho:latest@sha256:74afcd551eed3df09ef45796968338f09b5662ca5169569b92941be2260a7fcc
-    network_mode: host
+    ports:
+      - "127.0.0.1:${HONCHO_API_PORT:-8002}:${HONCHO_API_PORT:-8002}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     command:
       [
         "sh",
         "-c",
-        "/app/.venv/bin/alembic upgrade head && exec /app/.venv/bin/fastapi run --host 127.0.0.1 --port \"$${HONCHO_API_PORT:-8002}\" src/main.py",
+        "/app/.venv/bin/alembic upgrade head && exec /app/.venv/bin/fastapi run --host 0.0.0.0 --port \"$${HONCHO_API_PORT:-8002}\" src/main.py",
       ]
     restart: unless-stopped
     depends_on:
@@ -208,7 +213,8 @@ services:
   honcho-deriver:
     profiles: ["honcho"]
     image: ghcr.io/plastic-labs/honcho:latest@sha256:74afcd551eed3df09ef45796968338f09b5662ca5169569b92941be2260a7fcc
-    network_mode: host
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     entrypoint: ["/app/.venv/bin/python", "-m", "src.deriver"]
     restart: unless-stopped
     depends_on:

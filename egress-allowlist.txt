@@ -37,6 +37,7 @@ docs.python.org
 nodejs.org
 typescriptlang.org
 kubernetes.io
+cert-manager.io
 docs.docker.com
 wiki.archlinux.org
 man.archlinux.org
