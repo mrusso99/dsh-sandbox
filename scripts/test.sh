@@ -94,8 +94,6 @@ required_yaml = [
     "hardened-web.patch.yml.example",
     "deps/dsh-tui/cordis.patch.yml",
     ".trivyignore.yaml",
-    "services/docker-compose.yml",
-    "services/searxng/settings.yml",
     "deps/cli/pnpm-workspace.yaml",
     "deps/dsh-tui/pnpm-workspace.yaml",
     ".github/workflows/build-and-scan.yml",
@@ -121,10 +119,10 @@ PYEOF
   run_check "Gitignore hygiene (local patches, secrets & pycache ignored; .example templates tracked)" bash -c '
     set -euo pipefail
     cd "'"$ROOT_DIR"'"
-    for must_ignore in models.patch.yml hardened-base.patch.yml hardened-tui.patch.yml hardened-web.patch.yml services/.env scripts/__pycache__/foo.pyc my.kubeconfig; do
+    for must_ignore in models.patch.yml hardened-base.patch.yml hardened-tui.patch.yml hardened-web.patch.yml scripts/__pycache__/foo.pyc my.kubeconfig; do
       git check-ignore -q "$must_ignore" || { echo "Expected .gitignore to ignore: $must_ignore" >&2; exit 1; }
     done
-    for must_keep in models.patch.yml.example hardened-base.patch.yml.example hardened-tui.patch.yml.example hardened-web.patch.yml.example deps/dsh-tui/cordis.patch.yml services/.env.example scripts/k8s-readonly-kubeconfig.sh; do
+    for must_keep in models.patch.yml.example hardened-base.patch.yml.example hardened-tui.patch.yml.example hardened-web.patch.yml.example deps/dsh-tui/cordis.patch.yml scripts/k8s-readonly-kubeconfig.sh; do
       if git check-ignore -q "$must_keep"; then
         echo "Expected .gitignore NOT to ignore: $must_keep" >&2
         exit 1
@@ -160,21 +158,18 @@ for line in (root / "versions.env").read_text().splitlines():
 
 dsh_v = versions["DSH_VERSION"]
 tui_v = versions["DSH_TUI_VERSION"]
-honcho_v = versions["DSH_HONCHO_VERSION"]
 
 sbx = yaml.safe_load((root / "Sandboxfile").read_text())
 assert sbx.get("image") == f"ghcr.io/mrusso99/dsh-sandbox:{dsh_v}", f"Sandboxfile image mismatch: {sbx.get('image')}"
 
 cli_pkg = json.loads((root / "deps/cli/package.json").read_text())
 assert cli_pkg["dependencies"]["@deepseek-ai/dsh"] == dsh_v
-assert cli_pkg["dependencies"]["@honcho-ai/dsh-honcho"] == honcho_v
 
 tui_pkg = json.loads((root / "deps/dsh-tui/package.json").read_text())
 assert tui_pkg["dependencies"]["@deepseek-harness-tui/dsh-tui"] == tui_v
 
 cli_ws = yaml.safe_load((root / "deps/cli/pnpm-workspace.yaml").read_text())
 assert f"@deepseek-ai/dsh@{dsh_v}" in cli_ws.get("minimumReleaseAgeExclude", [])
-assert f"@honcho-ai/dsh-honcho@{honcho_v}" in cli_ws.get("minimumReleaseAgeExclude", [])
 
 tui_ws = yaml.safe_load((root / "deps/dsh-tui/pnpm-workspace.yaml").read_text())
 assert f"@deepseek-harness-tui/dsh-tui@{tui_v}" in tui_ws.get("minimumReleaseAgeExclude", [])
@@ -195,16 +190,7 @@ for f in froms:
     assert re.search(r"@sha256:[0-9a-f]{64}\b", f), f"Unpinned Dockerfile FROM: {f}"
 assert (root / ".dockerignore").is_file(), "Missing .dockerignore"
 
-# 2. All services/docker-compose.yml services use prebuilt @sha256:-pinned images & container hardening
-comp = yaml.safe_load((root / "services/docker-compose.yml").read_text())
-for svc, cfg in comp.get("services", {}).items():
-    assert "build" not in cfg, f"Compose service ({svc}) must use a prebuilt OCI image, not build"
-    assert "image" in cfg and re.search(r"@sha256:[0-9a-f]{64}$", cfg["image"]), f"Unpinned Compose image ({svc}): {cfg.get('image')}"
-    assert "ALL" in (cfg.get("cap_drop") or []), f"Compose service ({svc}) must set cap_drop: [ALL]"
-    assert "no-new-privileges:true" in (cfg.get("security_opt") or []), f"Compose service ({svc}) missing no-new-privileges:true"
-    assert "env_file" not in cfg, f"Compose service ({svc}) should not mount shared env_file .env (avoids secret bleed)"
-
-# 3. All GitHub Actions `uses:` pinned to 40-char commit SHA & zero unsafe ${{ steps/inputs }} inside run:
+# 2. All GitHub Actions `uses:` pinned to 40-char commit SHA & zero unsafe ${{ steps/inputs }} inside run:
 for wf in sorted((root / ".github/workflows").glob("*.yml")):
     txt = wf.read_text()
     for m in re.finditer(r"^\s*-?\s*uses:\s*([^\s#]+)", txt, flags=re.MULTILINE):
@@ -218,7 +204,7 @@ for wf in sorted((root / ".github/workflows").glob("*.yml")):
                 bad = re.findall(r"\$\{\{\s*(?:steps|inputs)\.[^}]+\}\}", run_body)
                 assert not bad, f"Unsafe inline shell interpolation in {wf.name} ({jname}/{step.get('name')}): {bad}"
 
-# 4. Both pnpm lockfiles + SHA-512 packageManager present
+# 3. Both pnpm lockfiles + SHA-512 packageManager present
 for depdir in ["deps/cli", "deps/dsh-tui"]:
     pkg = json.loads((root / depdir / "package.json").read_text())
     pm = pkg.get("packageManager", "")
@@ -285,15 +271,15 @@ PYEOF
     ! "$SBX" --dry-run --secret-action invalid >/dev/null 2>&1
     ! "$SBX" --dry-run --web-port 70000 >/dev/null 2>&1
 
-    # 5. Plaintext real HONCHO_API_KEY refused unless explicitly opted in
-    if HONCHO_API_KEY="sk-real-secret" "$SBX" --dry-run >/dev/null 2>&1; then
-      echo "Expected plaintext real HONCHO_API_KEY to be rejected" >&2; exit 1
-    fi
-
-    # 6. Dangerous CWD mount refused
+    # 5. Dangerous CWD mount refused
     if (cd / && "$SBX" --dry-run >/dev/null 2>&1); then
       echo "Expected launch from / to fail" >&2; exit 1
     fi
+
+    # 6. First-entry deduplication works (regression test for Bash 3.2 newline-delimited dedup set)
+    FIRST_DEDUP_OUT="$("$SBX" --dry-run --no-allowlist --allow docs.rs --allow https://docs.rs/foo)"
+    COUNT_FIRST_DOCS="$(echo "$FIRST_DEDUP_OUT" | grep -o "allow@docs.rs:tcp:443" | wc -l)"
+    test "$COUNT_FIRST_DOCS" -eq 1
 
     # 7. URL/port normalization, deduplication, --flag=value, and strict --allow-registries
     OUT="$("$SBX" --dry-run --no-allowlist --allow-registries --model=local-fast \
@@ -428,15 +414,6 @@ finally:
     proc.terminate()
     proc.wait(timeout=3)
 PYEOF
-
-  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    run_check "Docker Compose companion services config (--profile searxng --profile honcho)" \
-      docker compose -f "${ROOT_DIR}/services/docker-compose.yml" \
-        --env-file "${ROOT_DIR}/services/.env.example" \
-        --profile searxng --profile honcho config --quiet
-  else
-    skip "Docker Compose config check (docker compose not installed)"
-  fi
 }
 
 # ============================================================================
@@ -520,8 +497,6 @@ JSEOF
           grep -q "id: local-coder" "$f"
           grep -q "id: local-fast" "$f"
           grep -q "contextWindow: 131072" "$f"
-          grep -q "id: honcho" "$f"
-          grep -q "name: '\''@honcho-ai/dsh-honcho'\''" "$f"
         done
         grep -A 25 "^- id: dsh-tui$" /tmp/cfg-tui.yml | grep -q "DSH_TUI_DEFAULT_MODEL"
       '
@@ -565,8 +540,6 @@ MEOF
   run_check "Real ESM plugin & agent activation across tui & web (zero startup/import errors)" \
     "${CI_ENGINE}" run --rm --network=none --entrypoint /bin/sh \
       -v "${ROOT_DIR}/models.patch.yml.example:/etc/dsh/models.patch.yml:ro" \
-      -e HONCHO_BASE_URL=http://127.0.0.1:8002 \
-      -e HONCHO_API_KEY=local-not-a-secret \
       -e LOCAL_LLM_API_KEY=local-not-a-secret \
       "${IMAGE_REF}" -c '
         set -eu
@@ -687,37 +660,29 @@ assert r[\"block_dsh_plugin_add\"].startswith(\"BLOCKED:\"), r[\"block_dsh_plugi
 " "$JSON"
   '
 
-  run_check "Default dsh-sbx: egress-allowlist.txt + SearXNG/Honcho env + blocked non-authorized sites" bash -c '
+  run_check "Default dsh-sbx: egress-allowlist.txt + blocked non-authorized sites" bash -c '
     set -euo pipefail
     OUT="$("'"$ROOT_DIR"'/scripts/dsh-sbx" /bin/sh -c "
-      echo SEARXNG=\${SEARXNG_URL:-UNSET}
-      echo HONCHO=\${HONCHO_BASE_URL:-UNSET}
       echo MODEL_ENV=\${LOCAL_LLM_MODEL:-UNSET}
       curl -fsSI --max-time 6 https://docs.rs | head -n 1 | grep -q 200 && echo ALLOW_OK
       ! curl -fsSI --max-time 4 https://example.com >/dev/null 2>&1 && echo BLOCK_DOMAIN_OK
       ! curl -fsSI --max-time 4 https://1.1.1.1 >/dev/null 2>&1 && echo BLOCK_IP_OK
     ")"
-    echo "$OUT" | grep -q "SEARXNG=http://host.microsandbox.internal:8889"
-    echo "$OUT" | grep -q "HONCHO=http://host.microsandbox.internal:8002"
     echo "$OUT" | grep -q "MODEL_ENV=UNSET"
     echo "$OUT" | grep -q "ALLOW_OK"
     echo "$OUT" | grep -q "BLOCK_DOMAIN_OK"
     echo "$OUT" | grep -q "BLOCK_IP_OK"
   '
 
-  run_check "dsh-sbx --airgapped + --ephemeral-state lockdown (isolated HOME, blocks internet & services)" bash -c '
+  run_check "dsh-sbx --airgapped + --ephemeral-state lockdown (isolated HOME, blocks internet)" bash -c '
     set -euo pipefail
     OUT="$("'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped --ephemeral-state /bin/sh -c "
       echo HOME_VAL=\$HOME
       echo DSH_HOME_VAL=\$DSH_HOME
-      echo SEARXNG=\${SEARXNG_URL:-UNSET}
-      echo HONCHO=\${HONCHO_BASE_URL:-UNSET}
       ! curl -fsSI --max-time 4 https://docs.rs >/dev/null 2>&1 && echo AIRGAP_OK
     ")"
     echo "$OUT" | grep -q "HOME_VAL=/tmp/dsh-ephemeral-home"
     echo "$OUT" | grep -q "DSH_HOME_VAL=/tmp/dsh-ephemeral-home/.dsh"
-    echo "$OUT" | grep -q "SEARXNG=UNSET"
-    echo "$OUT" | grep -q "HONCHO=UNSET"
     echo "$OUT" | grep -q "AIRGAP_OK"
   '
 
@@ -759,7 +724,7 @@ root = sys.argv[1]
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(root)
-    os.execv(f"{root}/scripts/dsh-sbx", ["dsh-sbx", "--airgapped", "--honcho", "--searxng", "tui"])
+    os.execv(f"{root}/scripts/dsh-sbx", ["dsh-sbx", "--airgapped", "tui"])
 buf = b""
 end = time.time() + 6
 while time.time() < end:
@@ -795,7 +760,7 @@ PYEOF
   run_check "dsh-sbx web loopback port forwarding (127.0.0.1:3089 -> HTTP 401 token fence)" bash -c '
     set -euo pipefail
     WLOG="$(mktemp)"
-    "'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped --honcho --web-port 3089 web </dev/null >"$WLOG" 2>&1 &
+    "'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped --web-port 3089 web </dev/null >"$WLOG" 2>&1 &
     WPID=$!
     trap "kill $WPID 2>/dev/null || true; sleep 0.2; kill -9 $WPID 2>/dev/null || true; wait $WPID 2>/dev/null || true; rm -f $WLOG" EXIT
     for _ in $(seq 1 24); do

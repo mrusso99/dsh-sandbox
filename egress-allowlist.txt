@@ -9,8 +9,7 @@
 #   over HTTPS :443. A prompt-injected agent with an attacker-embedded PAT can POST
 #   workspace data to those platforms or fetch second-stage scripts via `curl`.
 #   For tighter sessions on sensitive or untrusted repos, use:
-#     dsh-sbx --no-allowlist   (no internet egress; keeps SearXNG/Honcho)
-#     dsh-sbx --airgapped      (disables allowlist, SearXNG, and Honcho -> local LLM :8000 only)
+#     dsh-sbx --airgapped      (no internet egress -> local LLM :8000 only)
 #     dsh-sbx --no-allowlist --allow-file ./custom-allowlist.txt
 #
 # Syntax (one entry per line; `#` comments and blank lines are ignored):

@@ -2,8 +2,8 @@
 # Tested with microsandbox v0.8.3 / v0.8.5 on Arch Linux x86_64 + KVM and on Apple-silicon
 # macOS (linux/arm64 image) (2026-12-13/14).
 #
-# Launch via `dsh-sbx` (which mounts ./:/workspace, models.patch.yml :ro, default
-# egress-allowlist.txt, and default SearXNG/Honcho companion services).
+# Launch via `dsh-sbx` (which mounts ./:/workspace, models.patch.yml :ro, and default
+# egress-allowlist.txt).
 # Running `msb run --conf Sandboxfile` directly gives the strict air-gapped floor
 # (local LLM host:tcp:8000 only).
 
@@ -19,7 +19,7 @@ security: restricted
 hostname: "dsh-sandbox"
 
 # Deny-by-default egress floor: allow ONLY host loopback TCP port 8000 (local LLM server).
-# `dsh-sbx` layers egress-allowlist.txt, SearXNG (:8889), and Honcho (:8002) on top unless `--airgapped`.
+# `dsh-sbx` layers egress-allowlist.txt on top unless `--airgapped` / `--no-allowlist`.
 network:
   policy: none
   allow:
@@ -51,11 +51,6 @@ mounts:
     gid: 1000
   - named: dsh-tui-state
     target: "/home/node/.dsh-tui"
-    create: ensure-exists
-    uid: 1000
-    gid: 1000
-  - named: dsh-honcho-state
-    target: "/home/node/.honcho"
     create: ensure-exists
     uid: 1000
     gid: 1000

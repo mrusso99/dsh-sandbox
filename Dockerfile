@@ -6,7 +6,7 @@
 # - Multi-stage build keeps Corepack/pnpm caches and stores completely out of runtime layers
 # - Alpine OS packages patched via `apk upgrade --no-cache` (use `./scripts/build.sh --no-cache` for fresh OS patches)
 # - pnpm itself is SHA-512 hash-pinned via Corepack `packageManager`
-# - `@deepseek-ai/dsh`, `@honcho-ai/dsh-honcho`, and `@deepseek-harness-tui/dsh-tui`
+# - `@deepseek-ai/dsh` and `@deepseek-harness-tui/dsh-tui`
 #   are installed strictly from SHA-512 `pnpm-lock.yaml` files (`--frozen-lockfile --ignore-scripts`)
 # - Zero Node package managers (pnpm/npm/npx/corepack/yarn) survive into the runtime image
 
@@ -102,7 +102,6 @@ RUN apk upgrade --no-cache \
       /home/node/.dsh/attachments \
       /home/node/.dsh/cache \
       /home/node/.dsh-tui \
-      /home/node/.honcho \
       /home/node/.kube \
       /home/node/.local/share/containers \
       /workspace \

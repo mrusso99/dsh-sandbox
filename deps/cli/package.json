@@ -2,10 +2,9 @@
   "name": "dsh-sandbox-cli-deps",
   "version": "1.0.0",
   "private": true,
-  "description": "SHA-512 lockfile-pinned official DeepSeek Harness CLI & official Honcho plugin dependencies (managed by Renovate)",
+  "description": "SHA-512 lockfile-pinned official DeepSeek Harness CLI dependencies (managed by Renovate)",
   "packageManager": "pnpm@11.21.0+sha512.521705bce689924eac72f5a3587122f362689ef6571e55ba80076fd637c11132ecffada26fad4ea79c485bfddbfd3d5a2a5b05805a77e893de71ec8a6cca3bb1",
   "dependencies": {
-    "@deepseek-ai/dsh": "0.2.2-rc.5",
-    "@honcho-ai/dsh-honcho": "0.2.0"
+    "@deepseek-ai/dsh": "0.2.2-rc.5"
   }
 }

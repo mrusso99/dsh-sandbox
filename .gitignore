@@ -2,9 +2,6 @@
 .env
 .env.*
 !.env.example
-services/.env
-services/.env.*
-!services/.env.example
 .credentials*
 *.pem
 *.key

@@ -6,15 +6,12 @@
 #   - security=restricted, user=1000:1000, 2 vCPU, 2G RAM
 #   - Local OpenAI-compatible LLM on host:tcp:8000 (configured via read-only models.patch.yml)
 #   - Default egress allowlist loaded from egress-allowlist.txt (blocks all non-authorized websites & DNS)
-#   - Default companion services enabled: SearXNG (host:tcp:8889) & native Honcho plugin (host:tcp:8002)
 #   - NO Kubernetes access, NO root/Podman escalation unless opted in
 #
 # Flags (must come BEFORE DSH mode `tui|web|headless|acp` or `--`; supports `--flag val` and `--flag=val`):
-#   --airgapped, --offline    Strict air-gap: disable default allowlist, SearXNG, and Honcho (local LLM :8000 only)
+#   --airgapped, --offline    Strict air-gap: disable default allowlist (local LLM :8000 only)
 #   --no-allowlist            Skip default egress-allowlist.txt (can still add explicit --allow / --allow-file)
-#   --no-searxng              Disable default local SearXNG HTTP access ($SEARXNG_URL on host:tcp:8889)
-#   --no-honcho               Disable default native Honcho memory plugin (@honcho-ai/dsh-honcho)
-#   --ephemeral-state         Isolate DSH/TUI/Honcho state in guest /tmp (do not read/write shared named volumes)
+#   --ephemeral-state         Isolate DSH/TUI state in guest /tmp (do not read/write shared named volumes)
 #   --resume, -r <id>         Resume a previous dsh-tui session (also honors host DSH_TUI_RESUME_SESSION)
 #   --model <id>              Override default LLM model for this session (e.g. local-fast)
 #   --provider <name>         Override default LLM provider route (default: from models.patch.yml)
@@ -25,8 +22,6 @@
 #   --allow <endpoint>        Allow an extra egress domain/IP (repeatable; bare domains default to :tcp:443)
 #   --allow-file <path>       Load extra authorized egress endpoints from a file (one per line, `#` comments allowed)
 #   --no-tls-intercept        Use DNS/IP filtering (--net-strict false) instead of TLS SNI/Host inspection
-#   --searxng / --honcho      Explicitly enable SearXNG / Honcho (enabled by default; useful after --airgapped)
-#   --services                Shorthand for --searxng --honcho
 #   --containers              Enable VM-local rootless Podman (pasta + fuse-overlayfs) on a 12G disk (4 vCPU, 4G RAM)
 #   --allow-registries        Explicitly add major OCI registry endpoints (strict TLS intercept; deduplicated)
 #   --k8s-context <ctx>       SELECTIVELY pass ONLY ONE minified kubectl context (mounted :ro, scoped single-port egress)
@@ -42,8 +37,6 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 SANDBOXFILE="${DSH_SANDBOXFILE:-$ROOT_DIR/Sandboxfile}"
 
-ENABLE_SEARXNG=1
-ENABLE_HONCHO=1
 USE_DEFAULT_ALLOWLIST=1
 DEFAULT_ALLOWLIST="${DSH_ALLOWLIST_FILE:-$ROOT_DIR/egress-allowlist.txt}"
 ENABLE_CONTAINERS=0
@@ -68,16 +61,10 @@ K8S_CONTEXT=""
 K8S_KUBECONFIG=""
 K8S_NAMESPACE=""
 WEB_PORT="${DSH_WEB_PORT:-3080}"
-
-SEARXNG_PORT="${SEARXNG_PORT:-8889}"
-HONCHO_API_PORT="${HONCHO_API_PORT:-8002}"
-HONCHO_WORKSPACE_EXPLICIT="${HONCHO_WORKSPACE:+1}"
-HONCHO_WORKSPACE="${HONCHO_WORKSPACE:-dsh}"
-HONCHO_PEER_NAME="${HONCHO_PEER_NAME:-${USER:-$(id -un 2>/dev/null || echo user)}}"
 FLAT_DISK_SIZE="${DSH_FLAT_DISK_SIZE:-12G}"
 
 usage() {
-  sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
@@ -118,14 +105,10 @@ while [ "$#" -gt 0 ]; do
   case "$opt" in
     --airgapped|--offline)
       USE_DEFAULT_ALLOWLIST=0
-      ENABLE_SEARXNG=0
-      ENABLE_HONCHO=0
       shift ;;
     --no-allowlist)
       USE_DEFAULT_ALLOWLIST=0
       shift ;;
-    --no-searxng) ENABLE_SEARXNG=0; shift ;;
-    --no-honcho) ENABLE_HONCHO=0; shift ;;
     --ephemeral-state) EPHEMERAL_STATE=1; shift ;;
     --dry-run|--print-cmd) DRY_RUN=1; shift ;;
     --resume|-r)
@@ -156,9 +139,6 @@ while [ "$#" -gt 0 ]; do
       if [ "$has_eq" -eq 1 ]; then add_allow_file "$val"; shift
       else [ "$#" -ge 2 ] || { echo "dsh-sbx: --allow-file requires a file path" >&2; exit 2; }; add_allow_file "$2"; shift 2; fi ;;
     --no-tls-intercept) NO_TLS_INTERCEPT=1; shift ;;
-    --searxng) ENABLE_SEARXNG=1; shift ;;
-    --honcho) ENABLE_HONCHO=1; shift ;;
-    --services) ENABLE_SEARXNG=1; ENABLE_HONCHO=1; shift ;;
     --containers) ENABLE_CONTAINERS=1; shift ;;
     --allow-registries) ALLOW_REGISTRIES=1; shift ;;
     --k8s-context)
@@ -187,8 +167,6 @@ case "$SECRET_ACTION" in
     exit 2 ;;
 esac
 validate_port "web" "$WEB_PORT"
-validate_port "SearXNG" "$SEARXNG_PORT"
-validate_port "Honcho" "$HONCHO_API_PORT"
 
 if [ "${#SECRET_SPECS[@]}" -gt 0 ] && [ "$NO_TLS_INTERCEPT" -eq 1 ]; then
   echo "dsh-sbx: --secret requires TLS interception and cannot be combined with --no-tls-intercept" >&2
@@ -242,7 +220,9 @@ fi
 
 # Mount the CALLER's directory (resolved through symlinks, so a symlinked cwd such as /tmp or
 # /var/folders is handed to msb as its real path) read-write at /workspace.
-echo "[dsh-sbx] workspace: ${REAL_PWD} -> /workspace (rw)" >&2
+if [ "$DRY_RUN" -eq 0 ]; then
+  echo "[dsh-sbx] workspace: ${REAL_PWD} -> /workspace (rw)" >&2
+fi
 MSB_ARGS=(
   run
   --conf "$SANDBOXFILE"
@@ -255,9 +235,6 @@ if [ "$EPHEMERAL_STATE" -eq 1 ]; then
     -e "DSH_GUEST_HOME=/tmp/dsh-ephemeral-home"
     -e "DSH_HOME=/tmp/dsh-ephemeral-home/.dsh"
   )
-  if [ -z "$HONCHO_WORKSPACE_EXPLICIT" ]; then
-    HONCHO_WORKSPACE="dsh-ephemeral-$$-${RANDOM:-0}"
-  fi
 fi
 
 # ── Host-mounted read-only LLM config (`models.patch.yml`) & session overrides ──
@@ -339,7 +316,7 @@ fi
 NEED_TLS_INTERCEPT=0
 NEED_RELAX_STRICT=0
 # Newline-delimited dedup set (portable to bash 3.2, which has no `declare -A`).
-SEEN_RULES=""
+SEEN_RULES=$'\n'
 
 add_net_rule() {
   local rule="$1"
@@ -395,40 +372,6 @@ if [ "${#ALLOW_ENDPOINTS[@]}" -gt 0 ]; then
       fi
     fi
   done
-fi
-
-# ── Opt-in SearXNG proxy ──
-if [ "$ENABLE_SEARXNG" -eq 1 ]; then
-  add_net_rule "host:tcp:${SEARXNG_PORT}"
-  MSB_ARGS+=(-e "SEARXNG_URL=http://host.microsandbox.internal:${SEARXNG_PORT}")
-  if [ -n "${SEARXNG_AUTH_HEADER:-}" ]; then
-    MSB_ARGS+=(-e "SEARXNG_AUTH_HEADER=${SEARXNG_AUTH_HEADER}")
-  fi
-  if [ "$DRY_RUN" -eq 0 ] && [ -t 2 ]; then
-    if ! (exec 3<>"/dev/tcp/127.0.0.1/${SEARXNG_PORT}") 2>/dev/null; then
-      echo "[dsh-sbx] note: SearXNG not listening on 127.0.0.1:${SEARXNG_PORT} (start services/docker-compose.yml or pass --no-searxng)" >&2
-    fi
-  fi
-fi
-
-# ── Native Honcho memory plugin (`@honcho-ai/dsh-honcho` -> local Honcho REST API) ──
-if [ "$ENABLE_HONCHO" -eq 1 ]; then
-  if [ -n "${HONCHO_API_KEY:-}" ] && [ "${HONCHO_API_KEY}" != "local-not-a-secret" ] && [ "${DSH_ALLOW_PLAINTEXT_HONCHO_KEY:-0}" != "1" ]; then
-    echo "dsh-sbx: refusing to pass real HONCHO_API_KEY via plain -e env var (use --secret for remote Honcho or set DSH_ALLOW_PLAINTEXT_HONCHO_KEY=1)" >&2
-    exit 2
-  fi
-  add_net_rule "host:tcp:${HONCHO_API_PORT}"
-  MSB_ARGS+=(
-    -e "HONCHO_BASE_URL=http://host.microsandbox.internal:${HONCHO_API_PORT}"
-    -e "HONCHO_API_KEY=${HONCHO_API_KEY:-local-not-a-secret}"
-    -e "HONCHO_WORKSPACE=${HONCHO_WORKSPACE}"
-    -e "HONCHO_PEER_NAME=${HONCHO_PEER_NAME}"
-  )
-  if [ "$DRY_RUN" -eq 0 ] && [ -t 2 ]; then
-    if ! (exec 3<>"/dev/tcp/127.0.0.1/${HONCHO_API_PORT}") 2>/dev/null; then
-      echo "[dsh-sbx] note: Honcho not listening on 127.0.0.1:${HONCHO_API_PORT} (start services/docker-compose.yml or pass --no-honcho)" >&2
-    fi
-  fi
 fi
 
 # ── Opt-in VM-local rootless Podman mode ──

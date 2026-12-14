@@ -29,7 +29,7 @@ fi
 # Support isolated ephemeral state homes (e.g. `dsh-sbx --ephemeral-state`).
 if [ -n "${DSH_GUEST_HOME:-}" ]; then
   export HOME="$DSH_GUEST_HOME"
-  mkdir -p "$HOME" "$HOME/.dsh" "$HOME/.dsh-tui" "$HOME/.honcho" "$HOME/.kube"
+  mkdir -p "$HOME" "$HOME/.dsh" "$HOME/.dsh-tui" "$HOME/.kube"
 fi
 
 # Materialize lightweight symlinks from root-owned read-only /opt/dsh-profiles-seed
@@ -62,7 +62,7 @@ if [ -d "$SEED_DIR" ]; then
 fi
 
 # Always enforce the shared read-only CLI `node_modules` symlink at `$PROFILES_DIR/node_modules`
-# so profile plugins (`dsh-tui`, `@honcho-ai/dsh-honcho`) resolve `@deepseek-ai/cordis`
+# so profile plugins (`dsh-tui`) resolve `@deepseek-ai/cordis`
 # and `@deepseek-ai/schemastery` from the exact same instance as `/opt/dsh-cli`.
 if [ -e "$PROFILES_DIR/node_modules" ] && [ ! -L "$PROFILES_DIR/node_modules" ]; then
   rm -rf "$PROFILES_DIR/node_modules"

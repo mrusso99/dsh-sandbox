@@ -1,6 +1,6 @@
 # dsh-sandbox
 
-Hardened, hash-pinned **Alpine Linux (`node:24-alpine`, musl)** KVM microVM sandbox for **DeepSeek Harness (DSH)** (`@deepseek-ai/dsh`, `@deepseek-harness-tui/dsh-tui`, and `@honcho-ai/dsh-honcho`), powered by **microsandbox (`msb v0.8.5+`)**.
+Hardened, hash-pinned **Alpine Linux (`node:24-alpine`, musl)** KVM microVM sandbox for **DeepSeek Harness (DSH)** (`@deepseek-ai/dsh` and `@deepseek-harness-tui/dsh-tui`), powered by **microsandbox (`msb v0.8.5+`)**.
 
 ## Highlights
 
@@ -8,8 +8,8 @@ Hardened, hash-pinned **Alpine Linux (`node:24-alpine`, musl)** KVM microVM sand
 - **Host-enforced egress firewall:** Deny-by-default `smoltcp` netstack (`Sandboxfile`: local OpenAI-compatible LLM on `host:tcp:8000` only), layered by `scripts/dsh-sbx` with `egress-allowlist.txt` (HTTPS `:443` + `--tls-intercept`), `--no-allowlist`, `--allow-file`, and one-flag `--airgapped` lockdown.
 - **Zero-exposure API keys:** Host-side `--secret 'ENV@HOST'` credential proxying with automatic exfiltration kill-switch (`block-and-terminate`) — real API keys never enter the VM.
 - **100% hash-pinned supply chain:** Multi-stage Alpine `Dockerfile` (`@sha256:` pinned), Corepack SHA-512 `pnpm`, SHA-512 `pnpm-lock.yaml` (`--frozen-lockfile --ignore-scripts`), read-only `/opt/dsh-profiles-seed`, zero Node package managers in runtime, plus automated Trivy + Copacetic CI patching.
-- **Zero-rebuild model config:** Host-mounted read-only `models.patch.yml` works with any OpenAI-compatible backend (vLLM, llama.cpp, Ollama, LiteLLM, LM Studio, Radiance, or remote APIs). All local `*.patch.yml` overrides and `services/.env` are gitignored.
-- **Opt-in capabilities:** Local companion services (SearXNG `:8889`, Honcho `:8002`), isolated ephemeral state (`--ephemeral-state`), hardened loopback-only Web UI (`dsh-sbx web`), VM-local rootless Podman (`--containers`), and selective read-only `kubectl` passthrough (`--k8s-kubeconfig` / `--k8s-context`).
+- **Zero-rebuild model config:** Host-mounted read-only `models.patch.yml` works with any OpenAI-compatible backend (vLLM, llama.cpp, Ollama, LiteLLM, LM Studio, Radiance, or remote APIs). All local `*.patch.yml` overrides are gitignored.
+- **Opt-in capabilities:** Isolated ephemeral state (`--ephemeral-state`), hardened loopback-only Web UI (`dsh-sbx web`), VM-local rootless Podman (`--containers`), and selective read-only `kubectl` passthrough (`--k8s-kubeconfig` / `--k8s-context`).
 
 ---
 
@@ -17,7 +17,7 @@ Hardened, hash-pinned **Alpine Linux (`node:24-alpine`, musl)** KVM microVM sand
 
 ### Prerequisites
 - Linux `x86_64`/`arm64` with `/dev/kvm` access, or Apple-silicon macOS (microsandbox's Hypervisor.framework backend) — the published image is a **multi-arch manifest list** (`linux/amd64` + `linux/arm64`), so `msb` pulls the matching platform automatically
-- **Docker** (used for building the OCI image, running `--ci` tests, and optional companion services)
+- **Docker or Podman** (optional — only needed for local OCI image builds and `--ci` container tests)
 - **microsandbox (`msb v0.8.5+`)** ([superradcompany/microsandbox](https://github.com/superradcompany/microsandbox))
 
 ### 1. Configure & Build
@@ -53,7 +53,7 @@ dsh-sbx headless --json "audit src/"       # One-shot headless run
 ### 3. Tighter Isolation & Remote Keys
 
 ```bash
-# Strict air-gap (local LLM :8000 only — disables allowlist, SearXNG, and Honcho):
+# Strict air-gap (local LLM :8000 only — disables default egress allowlist):
 dsh-sbx --airgapped
 
 # Untrusted third-party repo review (air-gapped + isolated ephemeral state in guest /tmp):
@@ -66,15 +66,7 @@ export MY_API_KEY="sk-..."
 dsh-sbx --provider my-gateway --model my-model --secret 'MY_API_KEY@llm.example.com'
 ```
 
-### 4. Optional Companion Services (SearXNG + Honcho)
-
-```bash
-cd services
-cp .env.example .env                       # Set SEARXNG_SECRET (`openssl rand -hex 32`) & LLM_MODEL
-docker compose --profile searxng --profile honcho up -d
-```
-
-### 5. Verify Everything
+### 4. Verify Everything
 
 ```bash
 ./scripts/test.sh --static                 # Fast offline config, syntax, gitignore & CLI unit checks
@@ -90,8 +82,8 @@ docker compose --profile searxng --profile honcho up -d
 | Guide | Topics Covered |
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | System architecture diagram, KVM/`smoltcp`/`--secret` trust boundaries, threat model & residual risks, multi-stage Alpine image layout, supply-chain pinning & CI/CD |
-| [docs/configuration.md](docs/configuration.md) | `.example` override model, configuring local/remote LLM providers in `models.patch.yml`, `--secret` options, egress allowlist tiers, SearXNG & Honcho companion setup |
-| [docs/operations.md](docs/operations.md) | Building & OS patching (`--no-cache`), upgrading DSH/TUI/Honcho, untrusted repo review workflow (`review-diff.sh`), `--containers`, read-only `kubectl` (`k8s-readonly-kubeconfig.sh`), testing & troubleshooting |
+| [docs/configuration.md](docs/configuration.md) | `.example` override model, configuring local/remote LLM providers in `models.patch.yml`, `--secret` options, egress allowlist tiers, locale/sessions/Web UI |
+| [docs/operations.md](docs/operations.md) | Building & OS patching (`--no-cache`), upgrading DSH & TUI, untrusted repo review workflow (`review-diff.sh`), `--containers`, read-only `kubectl` (`k8s-readonly-kubeconfig.sh`), testing & troubleshooting |
 
 ---
 
@@ -100,7 +92,7 @@ docker compose --profile searxng --profile honcho up -d
 | Path | Role |
 |---|---|
 | `Dockerfile` & `.dockerignore` | Hash-pinned 2-stage Alpine build (`node:24-alpine@sha256:...`), CLI tools, rootless Podman & `kubectl`, zero package managers or `doas`/`sudo` in runtime |
-| `versions.env` | Single source of truth for `DSH_VERSION`, `DSH_TUI_VERSION`, `DSH_HONCHO_VERSION` |
+| `versions.env` | Single source of truth for `DSH_VERSION`, `DSH_TUI_VERSION` |
 | `deps/cli/` & `deps/dsh-tui/` | SHA-512 `pnpm-lock.yaml` lockfiles + Corepack SHA-512 `packageManager` + `pnpm-workspace.yaml` security overrides |
 | `hardened-{base,tui,web}.patch.yml.example` | Tracked generic Cordis overlays (local `hardened-*.patch.yml` overrides are gitignored; `Dockerfile` falls back to `.example`) |
 | `models.patch.yml.example` | Tracked LLM/provider template (copy to gitignored `models.patch.yml`, mounted `:ro` with zero rebuilds) |
@@ -111,7 +103,6 @@ docker compose --profile searxng --profile honcho up -d
 | `scripts/build.sh` | Version-parity check, Docker build (`--no-cache`), and `msb load` |
 | `scripts/test.sh`, `scripts/canary.sh`, `scripts/mock_llama_server.py` | Multi-tier regression suite, live KVM isolation canary, and offline OpenAI-compatible mock server |
 | `scripts/k8s-readonly-kubeconfig.sh` & `scripts/review-diff.sh` | Short-lived read-only K8s ServiceAccount generator and post-session persistence-vector scanner |
-| `services/` | 100% prebuilt, `@sha256:`-pinned, capability-hardened Docker Compose stack for SearXNG & Honcho |
 | `.github/workflows/{pr-tests,build-and-scan}.yml` & `renovate.json` | SHA-pinned PR regression tests (static + ShellCheck + container E2E), Trivy + Copacetic security CI, and Renovate automation |
 
 ---

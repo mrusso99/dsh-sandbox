@@ -26,7 +26,7 @@ while [ "$#" -gt 0 ]; do
     --engine) [ "$#" -ge 2 ] || { echo "build.sh: --engine requires docker|podman" >&2; exit 2; }; ENGINE="$2"; shift 2 ;;
     --engine=*) ENGINE="${1#*=}"; shift ;;
     -h|--help)
-      sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
     *)
       echo "build.sh: unknown option '$1' (expected --no-cache, --platform, --push, --engine or --help)" >&2
@@ -65,11 +65,11 @@ host_platform() {
 source "${ROOT_DIR}/versions.env"
 
 # Pre-check cross-file version parity so we never build a tag that disagrees with Sandboxfile or deps/.
-python3 - "$ROOT_DIR" "$DSH_VERSION" "$DSH_TUI_VERSION" "$DSH_HONCHO_VERSION" <<'PYEOF'
+python3 - "$ROOT_DIR" "$DSH_VERSION" "$DSH_TUI_VERSION" <<'PYEOF'
 import json, pathlib, sys, yaml
 
 root = pathlib.Path(sys.argv[1])
-dsh_ver, tui_ver, honcho_ver = sys.argv[2], sys.argv[3], sys.argv[4]
+dsh_ver, tui_ver = sys.argv[2], sys.argv[3]
 
 sbx = yaml.safe_load((root / "Sandboxfile").read_text())
 expected_img = f"ghcr.io/mrusso99/dsh-sandbox:{dsh_ver}"
@@ -77,7 +77,6 @@ assert sbx.get("image") == expected_img, f"Sandboxfile image '{sbx.get('image')}
 
 cli_pkg = json.loads((root / "deps/cli/package.json").read_text())
 assert cli_pkg["dependencies"]["@deepseek-ai/dsh"] == dsh_ver, "deps/cli/package.json DSH_VERSION mismatch"
-assert cli_pkg["dependencies"]["@honcho-ai/dsh-honcho"] == honcho_ver, "deps/cli/package.json DSH_HONCHO_VERSION mismatch"
 
 tui_pkg = json.loads((root / "deps/dsh-tui/package.json").read_text())
 assert tui_pkg["dependencies"]["@deepseek-harness-tui/dsh-tui"] == tui_ver, "deps/dsh-tui/package.json DSH_TUI_VERSION mismatch"
@@ -108,10 +107,11 @@ fi
 PLATFORM_ARG=()
 [ -n "$PLATFORMS" ] && PLATFORM_ARG=(--platform "$PLATFORMS")
 
-echo "[build] Building hash-pinned multi-stage Alpine image ${IMAGE_TAG} with ${ENGINE} (DSH=${DSH_VERSION}, TUI=${DSH_TUI_VERSION}, HONCHO=${DSH_HONCHO_VERSION}, platform=${PLATFORMS:-native})..."
+echo "[build] Building hash-pinned multi-stage Alpine image ${IMAGE_TAG} with ${ENGINE} (DSH=${DSH_VERSION}, TUI=${DSH_TUI_VERSION}, platform=${PLATFORMS:-native})..."
 if [ "$MULTI_ARCH" -eq 1 ]; then
   if [ "$ENGINE" = "podman" ]; then
     # podman has no `buildx`; `--manifest` records each platform into a local manifest list.
+    "$ENGINE" manifest rm "${IMAGE_TAG}" >/dev/null 2>&1 || true
     "$ENGINE" build ${PLATFORM_ARG[@]+"${PLATFORM_ARG[@]}"} --manifest "${IMAGE_TAG}" ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"} "${ROOT_DIR}"
     "$ENGINE" manifest push "${IMAGE_TAG}" "docker://${IMAGE_TAG}"
   else

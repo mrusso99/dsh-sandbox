@@ -18,7 +18,7 @@ Building the image is the **only** step that contacts npm or Alpine package regi
 
 `scripts/build.sh` verifies cross-file version parity (`versions.env`, `Sandboxfile`, `deps/*/package.json`) before building, builds the 2-stage Alpine image, loads it into `msb`, and validates `Sandboxfile` via `msb check sandboxfile` when supported.
 
-### Upgrading DSH, `dsh-tui`, or `@honcho-ai/dsh-honcho`
+### Upgrading DSH or `dsh-tui`
 1. Review the grouped Renovate PR (`deepseek-harness-and-plugins`, which updates `versions.env`, `Sandboxfile`, `deps/*/package.json`, `deps/*/pnpm-lock.yaml`, and `deps/*/pnpm-workspace.yaml` together and runs [build-and-scan.yml](../.github/workflows/build-and-scan.yml) automatically) — or update those files locally and refresh lockfiles in place with `pnpm install --lockfile-only --ignore-scripts`.
 2. Review the upstream diff (`SAFETY.md`, `cordis.patch.yml`) and Trivy findings.
 3. Rebuild and verify locally:
@@ -41,7 +41,7 @@ Because `dsh-sbx` runs unprivileged (`1000:1000`, `security: restricted`), the a
 
 When auditing an untrusted third-party repository:
 
-1. **Launch air-gapped with isolated ephemeral state** (never shares your 6 persistent named volumes or Honcho memory workspace):
+1. **Launch air-gapped with isolated ephemeral state** (never shares your 5 persistent named volumes):
    ```bash
    cd /path/to/untrusted-repo
    dsh-sbx --airgapped --ephemeral-state
@@ -84,7 +84,7 @@ dsh-sbx --containers
 
 | Command | Scope | Requires |
 |---|---|---|
-| `./scripts/test.sh --static` | Offline YAML (incl. `!!js`), JSON, shell/JS/Python syntax, `.gitignore` hygiene, cross-file version parity, hash-pinning, Actions injection hygiene, `dsh-sbx` CLI unit tests, `review-diff.sh` & `mock_llama_server.py` unit tests, Compose config | Python 3, Git (Docker Compose optional) |
+| `./scripts/test.sh --static` | Offline YAML (incl. `!!js`), JSON, shell/JS/Python syntax, `.gitignore` hygiene, cross-file version parity, hash-pinning, Actions injection hygiene, `dsh-sbx` CLI unit tests, `review-diff.sh` & `mock_llama_server.py` unit tests | Python 3, Git |
 | `./scripts/test.sh --ci [IMAGE]` | Tier 1 (`--static`) + container hardening, UID-0 drop (zero `doas`/`sudo`), 4-profile patch layering, `models.patch.yml` -> `tui` propagation, real ESM activation, offline mock-LLM streaming + bash tool execution (`--network=none`) | Docker (runs in GitHub Actions without KVM) |
 | `./scripts/test.sh` (or `--msb`) | Tier 1 (`--static`) + live KVM boundary canary, default allowlist, `--airgapped` + `--ephemeral-state`, `--secret` placeholder & exfil kill-switch, English PTY `tui`, `web` port-forward, and live `:8000` inference turn (if running) | Linux KVM + `msb` |
 | `./scripts/test.sh --all [IMAGE]` | All three tiers (`--static` + `--ci` + `--msb`) | Docker + Linux KVM + `msb` |
@@ -105,7 +105,6 @@ When your local inference backend is stopped, run [scripts/mock_llama_server.py]
 - **TUI renders in Chinese instead of English:** Verify `DSH_TUI_LANG=en` and `LANG=en_US.UTF-8` are intact in `Dockerfile` and `Sandboxfile` (Alpine sets no locale by default).
 - **Allowlisted HTTPS site fails TLS handshake (certificate pinning):** Pass `dsh-sbx --no-tls-intercept --allow <host>` (note: incompatible with `--secret`, and switches hostname filtering to DNS/IP matching).
 - **`dsh-sbx` refuses to launch from `~` or `/`:** Intentional safety guard preventing accidental read-write mount of `$HOME` or system directories. `cd` into a project directory first (or set `DSH_ALLOW_DANGEROUS_MOUNT=1` if truly intended).
-- **Companion service notes on startup:** If you aren't running SearXNG (`:8889`) or Honcho (`:8002`), pass `--no-searxng`, `--no-honcho`, or `--airgapped` (or start `services/docker-compose.yml`).
 - **`dsh-sbx --dry-run ...`:** Use `--dry-run` to inspect the exact `msb` command line and `--net-rule` flags before launching.
 - **`failed to exec "/usr/local/bin/dsh-sandbox" → Exec format error (ENOEXEC)` on Apple silicon:** The cached image is the wrong architecture (an amd64-only publish pulled on an arm64 host). Build for this host and load it under the Sandboxfile tag, which replaces the stale entry:
   ```bash

@@ -1,6 +1,6 @@
 # Configuration Guide
 
-All personal overlays, model/provider definitions, and companion-service secrets are **gitignored**. The repository ships generic `.example` templates so fresh clones and CI work out of the box without leaking workstation-specific endpoints or credentials.
+All personal overlays and model/provider definitions are **gitignored**. The repository ships generic `.example` templates so fresh clones and CI work out of the box without leaking workstation-specific endpoints or credentials.
 
 ---
 
@@ -12,7 +12,6 @@ All personal overlays, model/provider definitions, and companion-service secrets
 | [hardened-base.patch.yml.example](../hardened-base.patch.yml.example) | `hardened-base.patch.yml` | Yes (`./scripts/build.sh`) |
 | [hardened-tui.patch.yml.example](../hardened-tui.patch.yml.example) | `hardened-tui.patch.yml` | Yes (`./scripts/build.sh`) |
 | [hardened-web.patch.yml.example](../hardened-web.patch.yml.example) | `hardened-web.patch.yml` | Yes (`./scripts/build.sh`) |
-| [services/.env.example](../services/.env.example) | `services/.env` | No (`docker compose up -d`) |
 
 - **`dsh-sbx`** automatically mounts `models.patch.yml` if present, falling back to `models.patch.yml.example` (override per run with `--models-file <path>` or `DSH_MODELS_FILE`).
 - **`Dockerfile`** automatically bakes local `hardened-*.patch.yml` overrides if present, falling back to `hardened-*.patch.yml.example` in fresh clones and CI.
@@ -106,10 +105,9 @@ dsh-sbx --provider my-gateway --model my-custom-model \
 
 | Mode | Command | Allowed Outbound Traffic |
 |---|---|---|
-| **Default allowlist** | `dsh-sbx` | Local LLM `:8000`, SearXNG `:8889`, Honcho `:8002`, and HTTPS `:443` domains in [egress-allowlist.txt](../egress-allowlist.txt) |
-| **Custom allowlist** | `dsh-sbx --no-allowlist --allow-file ./allow.txt` | Local LLM `:8000`, SearXNG `:8889`, Honcho `:8002`, and only endpoints in `./allow.txt` |
-| **Local services only** | `dsh-sbx --no-allowlist` | Local LLM `:8000`, SearXNG `:8889`, Honcho `:8002` only (zero internet) |
-| **Strict air-gap** | `dsh-sbx --airgapped` | Local LLM `:8000` only (disables allowlist, SearXNG, and Honcho) |
+| **Default allowlist** | `dsh-sbx` | Local LLM `:8000` and HTTPS `:443` domains in [egress-allowlist.txt](../egress-allowlist.txt) |
+| **Custom allowlist** | `dsh-sbx --no-allowlist --allow-file ./allow.txt` | Local LLM `:8000` and only endpoints in `./allow.txt` |
+| **Strict air-gap** | `dsh-sbx --airgapped` (or `--no-allowlist`) | Local LLM `:8000` only (zero internet) |
 
 ### Custom Rules & Modifiers
 
@@ -129,34 +127,7 @@ dsh-sbx --dry-run --airgapped
 
 ---
 
-## 4. Host Companion Services (SearXNG & Honcho)
-
-[services/docker-compose.yml](../services/docker-compose.yml) runs **100% prebuilt, `@sha256:`-pinned, capability-hardened** companion containers bound strictly to `127.0.0.1`:
-
-| Service | Host Loopback Port | Purpose |
-|---|---|---|
-| **SearXNG** (+ Valkey) | `127.0.0.1:8889` | Local JSON meta-search exposed to DSH as `$SEARXNG_URL` (`/search?format=json`) |
-| **Honcho API & Deriver** (+ pgvector `:5433`, Redis `:6380`) | `127.0.0.1:8002` | Persistent cross-session memory via official `@honcho-ai/dsh-honcho` Cordis plugin (`honcho_chat`, `honcho_search`, `/honcho`) |
-
-### Starting Companion Services
-
-```bash
-cd services
-cp .env.example .env
-# Generate a real 32-byte hex secret for SEARXNG_SECRET (required — Compose fails fast if unset):
-sed -i "s/replace-with-openssl-rand-hex-32/$(openssl rand -hex 32)/" .env
-# Adjust LLM_BASE_URL / LLM_MODEL (and optionally HONCHO_DERIVER_MODEL / HONCHO_SUMMARY_MODEL to reduce GPU contention)
-docker compose --profile searxng --profile honcho up -d   # or: podman compose … (macOS/Linux without Docker)
-```
-
-- `honcho-api` runs `alembic upgrade head` idempotently before starting FastAPI, and both `honcho-api` and `honcho-deriver` run with `cap_drop: [ALL]`, `no-new-privileges:true`, `read_only: true`, and memory/PID caps.
-- **Portability:** Honcho is *bridged* (never `network_mode: host`, which on macOS only means the podman/Desktop VM): the API is published on `127.0.0.1:8002`, it reaches Postgres/Redis by service DNS, and reaches a host-side LLM through `host.docker.internal` (`extra_hosts: host-gateway`). Point `LLM_BASE_URL` in `services/.env` at whatever the deriver should use — a local server on `:8000` or a remote gateway (plus `LLM_OPENAI_API_KEY` for an authenticated one).
-- Disable either service per session with `--no-searxng`, `--no-honcho`, or `--airgapped`.
-- If you point Honcho at a remote authenticated endpoint, `dsh-sbx` refuses to pass a real `HONCHO_API_KEY` via plain `-e` env vars (use `--secret` instead).
-
----
-
-## 5. Locale, Sessions & Web UI
+## 4. Locale, Sessions & Web UI
 
 - **English UI defaults:** `DSH_TUI_LANG=en` and `LANG=en_US.UTF-8` are pinned in `Dockerfile` and `Sandboxfile`.
 - **Resuming sessions:** `dsh-sbx --resume <session-id>` (or `DSH_TUI_RESUME_SESSION=<id> dsh-sbx`).

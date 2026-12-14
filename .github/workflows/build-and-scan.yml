@@ -14,7 +14,6 @@ on:
       - 'hardened-*.patch.yml*'
       - 'dsh-entrypoint.sh'
       - 'scripts/**'
-      - 'services/**'
       - '.trivyignore.yaml'
       - '.github/workflows/build-and-scan.yml'
   push:
@@ -32,7 +31,6 @@ on:
       - 'hardened-*.patch.yml*'
       - 'dsh-entrypoint.sh'
       - 'scripts/**'
-      - 'services/**'
       - '.trivyignore.yaml'
       - '.github/workflows/build-and-scan.yml'
   schedule:

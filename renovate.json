@@ -58,20 +58,10 @@
     },
     {
       "customType": "regex",
-      "description": "Track pinned @honcho-ai/dsh-honcho plugin version in versions.env",
-      "managerFilePatterns": ["/^versions\\.env$/"],
-      "matchStrings": [
-        "DSH_HONCHO_VERSION=(?<currentValue>\\S+)"
-      ],
-      "depNameTemplate": "@honcho-ai/dsh-honcho",
-      "datasourceTemplate": "npm"
-    },
-    {
-      "customType": "regex",
-      "description": "Keep pnpm-workspace.yaml minimumReleaseAgeExclude aligned with DSH/TUI/Honcho pins",
+      "description": "Keep pnpm-workspace.yaml minimumReleaseAgeExclude aligned with DSH/TUI pins",
       "managerFilePatterns": ["/^deps/(cli|dsh-tui)/pnpm-workspace\\.yaml$/"],
       "matchStrings": [
-        "'(?<depName>@(?:deepseek-ai/dsh|deepseek-harness-tui/dsh-tui|honcho-ai/dsh-honcho|honcho-ai/harness-plugin-core))@(?<currentValue>[^']+)'"
+        "'(?<depName>@(?:deepseek-ai/dsh|deepseek-harness-tui/dsh-tui))@(?<currentValue>[^']+)'"
       ],
       "datasourceTemplate": "npm"
     },
@@ -96,19 +86,17 @@
       "automerge": false
     },
     {
-      "description": "Group Docker base & companion service SHA-256 digest updates weekly",
-      "matchManagers": ["dockerfile", "docker-compose"],
+      "description": "Group Docker base SHA-256 digest updates weekly",
+      "matchManagers": ["dockerfile"],
       "groupName": "docker-digests",
       "labels": ["docker", "dependencies"],
       "automerge": false
     },
     {
-      "description": "Group DSH, TUI, and Honcho updates atomically across versions.env, Sandboxfile, and deps/ (manual review, never automerge)",
+      "description": "Group DSH and TUI updates atomically across versions.env, Sandboxfile, and deps/ (manual review, never automerge)",
       "matchPackageNames": [
         "@deepseek-ai/dsh",
-        "@deepseek-harness-tui/dsh-tui",
-        "@honcho-ai/dsh-honcho",
-        "@honcho-ai/harness-plugin-core"
+        "@deepseek-harness-tui/dsh-tui"
       ],
       "groupName": "deepseek-harness-and-plugins",
       "labels": ["dsh-upgrade", "security-review"],

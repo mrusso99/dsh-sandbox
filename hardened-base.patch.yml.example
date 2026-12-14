@@ -43,13 +43,3 @@
   config:
     provider: !!js process.env.LOCAL_LLM_PROVIDER || 'local'
     model: !!js process.env.LOCAL_LLM_MODEL || 'local-model'
-
-# 4. Official Honcho Cordis plugin (`@honcho-ai/dsh-honcho`, MIT, Plastic Labs).
-#    Talks directly to local Honcho REST API (`$HONCHO_BASE_URL`, e.g. http://host.microsandbox.internal:8002);
-#    dormant when disabled via `--no-honcho` or `--airgapped`.
-- insert:
-    - id: honcho
-      name: '@honcho-ai/dsh-honcho'
-      disabled: !!js "!process.env.HONCHO_BASE_URL"
-      config:
-        host: dsh
