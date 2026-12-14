@@ -41,7 +41,7 @@ Because `dsh-sbx` runs unprivileged (`1000:1000`, `security: restricted`), the a
 
 When auditing an untrusted third-party repository:
 
-1. **Launch air-gapped with isolated ephemeral state** (never shares your 5 persistent named volumes):
+1. **Launch air-gapped with isolated ephemeral state** (never shares your 6 persistent named volumes):
    ```bash
    cd /path/to/untrusted-repo
    dsh-sbx --airgapped --ephemeral-state

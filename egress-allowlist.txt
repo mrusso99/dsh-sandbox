@@ -56,6 +56,10 @@ proxy.golang.org
 sum.golang.org
 dl-cdn.alpinelinux.org
 
+# ── Vulnerability Databases (grype) ──
+# grype ships in the image; its DB is downloaded on first use from this host only (v6 listing + blobs).
+grype.anchore.io
+
 # ── Container / OCI Registries (Podman) ──
 registry-1.docker.io
 auth.docker.io

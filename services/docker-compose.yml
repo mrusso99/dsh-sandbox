@@ -1,0 +1,107 @@
+# Host-side companion service for dsh-sandbox: SearXNG (local JSON meta-search).
+# 100% official prebuilt OCI images, SHA-256 digest-pinned (auto-updated by Renovate; ZERO builds!).
+# Binds strictly to 127.0.0.1:8889 and is exposed to the sandbox by `dsh-sbx` as
+#   SEARXNG_URL=http://host.microsandbox.internal:8889
+# with `--net-rule allow@host:tcp:8889` (disable per session with `--no-searxng`).
+#
+# DSH's own `web_search` tool is backed by a DeepSeek-style search API, not by this instance;
+# inside the sandbox the agent queries SearXNG directly, e.g.:
+#   curl -s "$SEARXNG_URL/search?q=alpine+musl&format=json" | jq '.results[].url'
+
+services:
+  searxng-valkey:
+    profiles: ["searxng"]
+    image: valkey/valkey:9-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    command: valkey-server --save 30 1 --loglevel warning --maxmemory 128mb --maxmemory-policy allkeys-lru
+    restart: unless-stopped
+    volumes:
+      - searxng-valkey-data:/data
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  searxng:
+    profiles: ["searxng"]
+    image: searxng/searxng:latest@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0
+    restart: unless-stopped
+    depends_on:
+      searxng-valkey:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${SEARXNG_PORT:-8889}:8080"
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - ./searxng/limiter.toml:/etc/searxng/limiter.toml:ro
+      - searxng-cache:/var/cache/searxng
+    environment:
+      - SEARXNG_BASE_URL=http://127.0.0.1:${SEARXNG_PORT:-8889}/
+      - SEARXNG_SECRET=${SEARXNG_SECRET:?Set SEARXNG_SECRET in services/.env (openssl rand -hex 32)}
+      - SEARXNG_VALKEY_URL=valkey://searxng-valkey:6379/0
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- 'http://127.0.0.1:8080/healthz' >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # MCP server exposing SearXNG as MCP tools (`searxng_web_search`, `web_url_read`, …) so DSH's
+  # official `@deepseek-ai/dsh-mcp-client` can consume it over Streamable HTTP.
+  # Sandboxed from the host user: dedicated UID 10001, no capabilities, read-only rootfs,
+  # loopback-only port, and it can only talk to the SearXNG service on the compose network.
+  mcp-searxng:
+    profiles: ["searxng"]
+    image: isokoliuk/mcp-searxng:2.13.0@sha256:c1a5461549520f2c30d43fe23298898cf047221d7f25b1284609750bd7dacc4f
+    restart: unless-stopped
+    depends_on:
+      searxng:
+        condition: service_healthy
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    ports:
+      - "127.0.0.1:${MCP_SEARXNG_PORT:-8890}:${MCP_SEARXNG_PORT:-8890}"
+    environment:
+      - SEARXNG_URL=http://searxng:8080
+      - MCP_HTTP_PORT=${MCP_SEARXNG_PORT:-8890}
+      - MCP_HTTP_HOST=0.0.0.0
+      # The sandbox reaches this service as host.microsandbox.internal; the default allowlist is loopback-only.
+      - MCP_HTTP_ALLOWED_HOSTS=127.0.0.1:${MCP_SEARXNG_PORT:-8890},localhost:${MCP_SEARXNG_PORT:-8890},host.microsandbox.internal:${MCP_SEARXNG_PORT:-8890}
+      - HOME=/tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- 'http://127.0.0.1:${MCP_SEARXNG_PORT:-8890}/health' >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  searxng-valkey-data:
+  searxng-cache:

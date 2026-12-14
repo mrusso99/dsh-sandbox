@@ -36,13 +36,14 @@ Respect these rules strictly on every change:
 
 | Path | Role | Rebuild image on edit? |
 |---|---|---|
-| `Dockerfile` | Hash-pinned 2-stage multi-stage Alpine image (`node:24-alpine@sha256:...`, an OCI index covering `linux/amd64` + `linux/arm64`), CLI tools, rootless Podman & `kubectl`, `pnpm` install, package manager removal (zero `doas`/`sudo`/`kind`) | Yes (`./scripts/build.sh`) |
+| `Dockerfile` | Hash-pinned 2-stage multi-stage Alpine image (`node:24-alpine@sha256:...`, an OCI index covering `linux/amd64` + `linux/arm64`), CLI tools, rootless Podman, `kubectl`, `grype`, `python3` & `uv`, `pnpm` install, package manager removal (zero `doas`/`sudo`/`kind`) | Yes (`./scripts/build.sh`) |
 | `versions.env` | Single source of truth for `DSH_VERSION`, `DSH_TUI_VERSION` | Yes |
 | `deps/cli/` & `deps/dsh-tui/` | SHA-512 `pnpm-lock.yaml` manifests + Corepack SHA-512 `packageManager` | Yes |
 | `hardened-{base,tui,web}.patch.yml.example` | Tracked generic DSH Cordis overlay templates (local `hardened-*.patch.yml` overrides are gitignored; baked into `/etc/dsh/`, `root:root 0444`) | Yes |
 | `dsh-entrypoint.sh` | Guest entrypoint (`/usr/local/bin/dsh-sandbox`): `rshared` + `/dev/{fuse,net/tun}` (`--containers`), `su-exec` drop to UID 1000, profile seed symlinks, `tui`/`web`/`headless`/`acp` | Yes |
 | `Sandboxfile` | Base strict air-gapped microsandbox config (`policy: none`, `host:tcp:8000`, persistent state volumes, English locale) | No |
 | `models.patch.yml.example` | Tracked LLM & provider template (copy to gitignored `models.patch.yml`, mounted `:ro` -> `/etc/dsh/models.patch.yml`) | No |
+| `services/docker-compose.yml` | 100% prebuilt, capability-hardened SearXNG (`:8889`, `cap_drop: [ALL]`, `no-new-privileges`, loopback-only) exposed to the sandbox by `dsh-sbx` as `$SEARXNG_URL` + `--net-rule allow@host:tcp:8889` | No |
 | `egress-allowlist.txt` | Default authorized HTTPS (`:443`) egress domain allowlist loaded by `scripts/dsh-sbx` | No |
 | `scripts/dsh-sbx` | Primary fail-closed microsandbox launcher (`--resume`, `--model`, `--provider`, `--secret`, `--allow`, `--allow-file`, `--airgapped`, `--ephemeral-state`, `--web-port`, `--containers`, `--k8s-*`, `--dry-run`) | No |
 | `scripts/build.sh` | Verifies version parity, auto-detects the container engine (`docker`, else `podman`; `--engine` override) and the host arch (`linux/amd64`/`linux/arm64`), builds `ghcr.io/mrusso99/dsh-sandbox:<DSH_VERSION>` (`--platform <p>` / `--platform linux/amd64,linux/arm64 --push` for a manifest list, `--no-cache` supported), and loads it into `msb` via `<engine> save` (handles `msb 0.8.3` & `0.8.5+`) | No |

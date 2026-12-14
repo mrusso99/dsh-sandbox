@@ -9,6 +9,7 @@ Hardened, hash-pinned **Alpine Linux (`node:24-alpine`, musl)** KVM microVM sand
 - **Zero-exposure API keys:** Host-side `--secret 'ENV@HOST'` credential proxying with automatic exfiltration kill-switch (`block-and-terminate`) — real API keys never enter the VM.
 - **100% hash-pinned supply chain:** Multi-stage Alpine `Dockerfile` (`@sha256:` pinned), Corepack SHA-512 `pnpm`, SHA-512 `pnpm-lock.yaml` (`--frozen-lockfile --ignore-scripts`), read-only `/opt/dsh-profiles-seed`, zero Node package managers in runtime, plus automated Trivy + Copacetic CI patching.
 - **Zero-rebuild model config:** Host-mounted read-only `models.patch.yml` works with any OpenAI-compatible backend (vLLM, llama.cpp, Ollama, LiteLLM, LM Studio, Radiance, or remote APIs). All local `*.patch.yml` overrides are gitignored.
+- **Local search:** Hardened companion SearXNG (`services/docker-compose.yml`, `127.0.0.1:8889`) exposed to the sandbox as `$SEARXNG_URL` with `--net-rule allow@host:tcp:8889` (opt out with `--no-searxng`).
 - **Opt-in capabilities:** Isolated ephemeral state (`--ephemeral-state`), hardened loopback-only Web UI (`dsh-sbx web`), VM-local rootless Podman (`--containers`), and selective read-only `kubectl` passthrough (`--k8s-kubeconfig` / `--k8s-context`).
 
 ---

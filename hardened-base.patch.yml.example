@@ -43,3 +43,22 @@
   config:
     provider: !!js process.env.LOCAL_LLM_PROVIDER || 'local'
     model: !!js process.env.LOCAL_LLM_MODEL || 'local-model'
+
+# 4. SearXNG over MCP: DSH's official MCP client (`@deepseek-ai/dsh-mcp-client`) connects to the
+#    host-side `mcp-searxng` service (services/docker-compose.yml) over Streamable HTTP and exposes
+#    its tools to the model as `mcp__searxng__*` (searxng_web_search, web_url_read, …).
+#    Dormant unless `MCP_SEARXNG_URL` is set — `dsh-sbx` sets it with `--searxng` (the default) and
+#    omits it for `--no-searxng` / `--airgapped`.
+- insert:
+    - id: mcp-searxng
+      name: '@deepseek-ai/dsh-mcp-client'
+      disabled: !!js "!process.env.MCP_SEARXNG_URL"
+      config:
+        transport: streamable-http
+        serverName: searxng
+        url: !!js process.env.MCP_SEARXNG_URL || 'http://host.microsandbox.internal:8890/mcp'
+        headers: {}
+        toolCallTimeoutMs: 60000
+        closeTimeoutMs: 5000
+        expandTemplates: false
+        failOnStartupError: false

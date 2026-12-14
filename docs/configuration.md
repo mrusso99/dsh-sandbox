@@ -99,6 +99,29 @@ dsh-sbx --provider my-gateway --model my-custom-model \
 
 ---
 
+## 2b. Local Search: SearXNG (optional companion service)
+
+`services/docker-compose.yml` runs a hardened SearXNG (100% prebuilt, `@sha256:`-pinned images, `cap_drop: [ALL]`, `no-new-privileges`, bound strictly to `127.0.0.1:8889`):
+
+```bash
+cd services
+cp .env.example .env
+sed -i "s/replace-with-openssl-rand-hex-32/$(openssl rand -hex 32)/" .env   # required SEARXNG_SECRET
+podman compose --profile searxng up -d        # or: docker compose …
+```
+
+`dsh-sbx` exposes it to the sandbox automatically — `SEARXNG_URL=http://host.microsandbox.internal:8889` plus `--net-rule allow@host:tcp:8889` — and prints a note if nothing is listening. Disable per session with `--no-searxng` (or `--airgapped`), and re-enable after `--airgapped` with `--searxng`.
+
+Inside the sandbox the agent queries it directly:
+
+```bash
+curl -s "$SEARXNG_URL/search?q=alpine+musl&format=json" | jq -r '.results[].url'
+```
+
+> DSH 0.2.2's own `web_search` tool is backed by a DeepSeek-style search API (`dsh-web-search-deepseek` / `dsh-web-deepseek-api`), not by SearXNG — there is no SearXNG provider upstream. `SEARXNG_URL` is the supported way to give the agent real search results today.
+
+---
+
 ## 3. Egress Allowlist Tiers
 
 `scripts/dsh-sbx` enforces deny-by-default egress on the host (`smoltcp` + `--tls-intercept`, `strict: true`). Choose the tier matching your repository's sensitivity:
@@ -130,5 +153,6 @@ dsh-sbx --dry-run --airgapped
 ## 4. Locale, Sessions & Web UI
 
 - **English UI defaults:** `DSH_TUI_LANG=en` and `LANG=en_US.UTF-8` are pinned in `Dockerfile` and `Sandboxfile`.
+- **Guest disk size:** `dsh-sbx` requests a 20G ephemeral root disk by default (msb's own default is small, and `apk add`/`podman pull` inside the guest fill it fast). Override per session with `DSH_ROOT_DISK=40G dsh-sbx …`; `--containers` uses `DSH_FLAT_DISK_SIZE` (defaults to the same value) as a flat ext4 disk. Persistent state does **not** live on that disk — it lives in the named volumes (`dsh-sessions`, `dsh-storages`, `dsh-attachments`, `dsh-cache`, `dsh-tui-state`, `dsh-containers`), which survive across sessions.
 - **Resuming sessions:** `dsh-sbx --resume <session-id>` (or `DSH_TUI_RESUME_SESSION=<id> dsh-sbx`).
 - **Hardened Web UI:** `dsh-sbx web` (or `dsh-sbx --web-port 3081 web`) binds DSH to the guest's `eth0` IPv4 and publishes **only** `127.0.0.1:<port>` on the host with `--public-url` and `--trusted-host` fencing.

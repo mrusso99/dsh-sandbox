@@ -80,6 +80,7 @@ RUN apk upgrade --no-cache \
       fuse-overlayfs \
       fzf \
       git \
+      grype \
       jq \
       kubectl \
       less \
@@ -87,10 +88,12 @@ RUN apk upgrade --no-cache \
       patch \
       podman \
       procps-ng \
+      python3 \
       ripgrep \
       shadow-subids \
       su-exec \
       tree \
+      uv \
     && chmod 4755 /usr/bin/newuidmap /usr/bin/newgidmap \
     && mkdir -p \
       /lib/modules \

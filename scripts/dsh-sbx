@@ -9,7 +9,9 @@
 #   - NO Kubernetes access, NO root/Podman escalation unless opted in
 #
 # Flags (must come BEFORE DSH mode `tui|web|headless|acp` or `--`; supports `--flag val` and `--flag=val`):
-#   --airgapped, --offline    Strict air-gap: disable default allowlist (local LLM :8000 only)
+#   --airgapped, --offline    Strict air-gap: disable default allowlist AND SearXNG (local LLM :8000 only)
+#   --no-searxng              Do not expose SearXNG or its MCP server to the sandbox
+#                             ($SEARXNG_URL on host:tcp:8889, MCP_SEARXNG_URL on host:tcp:8890)
 #   --no-allowlist            Skip default egress-allowlist.txt (can still add explicit --allow / --allow-file)
 #   --ephemeral-state         Isolate DSH/TUI state in guest /tmp (do not read/write shared named volumes)
 #   --resume, -r <id>         Resume a previous dsh-tui session (also honors host DSH_TUI_RESUME_SESSION)
@@ -39,6 +41,10 @@ SANDBOXFILE="${DSH_SANDBOXFILE:-$ROOT_DIR/Sandboxfile}"
 
 USE_DEFAULT_ALLOWLIST=1
 DEFAULT_ALLOWLIST="${DSH_ALLOWLIST_FILE:-$ROOT_DIR/egress-allowlist.txt}"
+# Local SearXNG companion service (services/docker-compose.yml) is exposed by default.
+ENABLE_SEARXNG=1
+SEARXNG_PORT="${SEARXNG_PORT:-8889}"
+MCP_SEARXNG_PORT="${MCP_SEARXNG_PORT:-8890}"
 ENABLE_CONTAINERS=0
 ALLOW_REGISTRIES=0
 NO_TLS_INTERCEPT=0
@@ -61,7 +67,10 @@ K8S_CONTEXT=""
 K8S_KUBECONFIG=""
 K8S_NAMESPACE=""
 WEB_PORT="${DSH_WEB_PORT:-3080}"
-FLAT_DISK_SIZE="${DSH_FLAT_DISK_SIZE:-12G}"
+# Guest root disk: the image layer + every write the agent makes (/tmp, package installs, caches).
+# msb's own default is small, so raise it and let the host override per session.
+ROOT_DISK="${DSH_ROOT_DISK:-20G}"
+FLAT_DISK_SIZE="${DSH_FLAT_DISK_SIZE:-${ROOT_DISK}}"
 
 usage() {
   sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
@@ -105,7 +114,10 @@ while [ "$#" -gt 0 ]; do
   case "$opt" in
     --airgapped|--offline)
       USE_DEFAULT_ALLOWLIST=0
+      ENABLE_SEARXNG=0
       shift ;;
+    --searxng) ENABLE_SEARXNG=1; shift ;;
+    --no-searxng) ENABLE_SEARXNG=0; shift ;;
     --no-allowlist)
       USE_DEFAULT_ALLOWLIST=0
       shift ;;
@@ -327,6 +339,26 @@ add_net_rule() {
   MSB_ARGS+=(--net-rule "allow@${rule}")
 }
 
+# ── Local SearXNG companion service (services/docker-compose.yml on 127.0.0.1:${SEARXNG_PORT}) ──
+if [ "$ENABLE_SEARXNG" -eq 1 ]; then
+  add_net_rule "host:tcp:${SEARXNG_PORT}"
+  MSB_ARGS+=(-e "SEARXNG_URL=http://host.microsandbox.internal:${SEARXNG_PORT}")
+  if [ -n "${SEARXNG_AUTH_HEADER:-}" ]; then
+    MSB_ARGS+=(-e "SEARXNG_AUTH_HEADER=${SEARXNG_AUTH_HEADER}")
+  fi
+  # SearXNG MCP server (services/docker-compose.yml: mcp-searxng) consumed by DSH's
+  # official @deepseek-ai/dsh-mcp-client over Streamable HTTP.
+  add_net_rule "host:tcp:${MCP_SEARXNG_PORT}"
+  MSB_ARGS+=(-e "MCP_SEARXNG_URL=http://host.microsandbox.internal:${MCP_SEARXNG_PORT}/mcp")
+  if [ "$DRY_RUN" -eq 0 ] && [ -t 2 ]; then
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/${SEARXNG_PORT}") 2>/dev/null; then
+      echo "[dsh-sbx] note: SearXNG not listening on 127.0.0.1:${SEARXNG_PORT} (start services/docker-compose.yml or pass --no-searxng)" >&2
+    elif ! (exec 3<>"/dev/tcp/127.0.0.1/${MCP_SEARXNG_PORT}") 2>/dev/null; then
+      echo "[dsh-sbx] note: SearXNG MCP server not listening on 127.0.0.1:${MCP_SEARXNG_PORT} (mcp tools will be unavailable)" >&2
+    fi
+  fi
+fi
+
 if [ "${#ALLOW_ENDPOINTS[@]}" -gt 0 ]; then
   for raw_ep in "${ALLOW_ENDPOINTS[@]}"; do
     ep="$raw_ep"
@@ -382,9 +414,8 @@ if [ "$ENABLE_CONTAINERS" -eq 1 ]; then
   if command -v msb >/dev/null 2>&1 && msb load --help 2>&1 | grep -q -- '--materialize'; then
     CONTAINER_ROOT_DISK="flat:${FLAT_DISK_SIZE}"
   fi
-  MSB_ARGS+=(
-    --root-disk "${CONTAINER_ROOT_DISK}"
-    --cpus 4
+  ROOT_DISK="$CONTAINER_ROOT_DISK"
+  MSB_ARGS+=(--cpus 4
     --memory 4G
     --security default
     --user 0:0
@@ -519,6 +550,9 @@ if [ "$NEED_RELAX_STRICT" -eq 1 ]; then
   fi
   MSB_ARGS+=(--net-strict false)
 fi
+
+# Guest root disk (ephemeral): one flag, sized by DSH_ROOT_DISK (or flat:<size> for --containers).
+MSB_ARGS+=(--root-disk "$ROOT_DISK")
 
 if [ "$DRY_RUN" -eq 1 ]; then
   printf 'msb'

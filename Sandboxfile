@@ -54,6 +54,13 @@ mounts:
     create: ensure-exists
     uid: 1000
     gid: 1000
+  # Persistent rootless-Podman storage (image layers + containers) so `podman pull` survives
+  # across sessions. Unused unless the sandbox is started with `dsh-sbx --containers`.
+  - named: dsh-containers
+    target: "/home/node/.local/share/containers"
+    create: ensure-exists
+    uid: 1000
+    gid: 1000
 
 # Minimal runtime env only — do NOT pin LOCAL_LLM_PROVIDER / LOCAL_LLM_BASE_URL / LOCAL_LLM_MODEL here
 # so host-mounted `models.patch.yml` stays the single source of truth (and `dsh-sbx --model/--provider`

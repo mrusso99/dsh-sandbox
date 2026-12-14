@@ -1,0 +1,35 @@
+use_default_settings: true
+
+general:
+  instance_name: "dsh-searxng"
+  enable_metrics: false
+  # Required by the wikipedia / wikidata / openstreetmap engines; a local URL is enough here.
+  contact_url: "http://127.0.0.1:8889/"
+
+search:
+  safe_search: 0
+  # Suggestions backend for searxng_search_suggestions (image default is "duckduckgo").
+  autocomplete: "duckduckgo"
+  formats:
+    - html
+    - json
+
+server:
+  bind_address: "0.0.0.0"
+  port: 8080
+  limiter: false
+  image_proxy: false
+  method: "GET"
+
+ui:
+  static_use_hash: true
+
+# Tor (.onion) engines cannot work without a Tor proxy — disable them instead of failing at boot.
+engines:
+  - name: ahmia
+    disabled: true
+  - name: torch
+    disabled: true
+  # Reverse image search (mcp-searxng's reverse_image_search); off by default in SearXNG.
+  - name: tineye
+    disabled: false

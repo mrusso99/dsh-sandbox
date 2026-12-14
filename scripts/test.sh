@@ -190,7 +190,18 @@ for f in froms:
     assert re.search(r"@sha256:[0-9a-f]{64}\b", f), f"Unpinned Dockerfile FROM: {f}"
 assert (root / ".dockerignore").is_file(), "Missing .dockerignore"
 
-# 2. All GitHub Actions `uses:` pinned to 40-char commit SHA & zero unsafe ${{ steps/inputs }} inside run:
+# 2. services/docker-compose.yml: prebuilt @sha256:-pinned images, capability-hardened, no shared env_file
+comp = yaml.safe_load((root / "services/docker-compose.yml").read_text())
+for svc, cfg in comp.get("services", {}).items():
+    assert "build" not in cfg, f"Compose service ({svc}) must use a prebuilt OCI image, not build"
+    assert "image" in cfg and re.search(r"@sha256:[0-9a-f]{64}$", cfg["image"]), f"Unpinned Compose image ({svc}): {cfg.get('image')}"
+    assert "ALL" in (cfg.get("cap_drop") or []), f"Compose service ({svc}) must set cap_drop: [ALL]"
+    assert "no-new-privileges:true" in (cfg.get("security_opt") or []), f"Compose service ({svc}) missing no-new-privileges:true"
+    assert "env_file" not in cfg, f"Compose service ({svc}) should not mount shared env_file .env (avoids secret bleed)"
+    for port in (cfg.get("ports") or []):
+        assert str(port).startswith("127.0.0.1:"), f"Compose service ({svc}) must bind 127.0.0.1 only: {port}"
+
+# 3. All GitHub Actions `uses:` pinned to 40-char commit SHA & zero unsafe ${{ steps/inputs }} inside run:
 for wf in sorted((root / ".github/workflows").glob("*.yml")):
     txt = wf.read_text()
     for m in re.finditer(r"^\s*-?\s*uses:\s*([^\s#]+)", txt, flags=re.MULTILINE):
@@ -454,6 +465,9 @@ run_ci_tests() {
         ! command -v doas && ! command -v sudo && ! command -v kind
         podman --version >/dev/null
         kubectl version --client >/dev/null
+        grype version >/dev/null
+        python3 --version >/dev/null
+        uv --version >/dev/null
         ! dsh plugin --profile dsh-tui add is-odd >/dev/null 2>&1
       '
 
