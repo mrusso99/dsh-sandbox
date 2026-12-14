@@ -5,6 +5,7 @@ nodeLinker: hoisted
 autoInstallPeers: true
 overrides:
   undici: 8.12.2
+  zod: 4.6.7
 minimumReleaseAgeExclude:
   - '@deepseek-ai/dsh@0.2.2-rc.5'
   - '@honcho-ai/dsh-honcho@0.2.0'

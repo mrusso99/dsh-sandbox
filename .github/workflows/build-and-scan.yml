@@ -142,7 +142,7 @@ jobs:
           FINAL_IMAGE_REF: ${{ steps.final_img.outputs.ref }}
         run: ./scripts/test.sh --ci "${FINAL_IMAGE_REF}"
 
-      - name: Trivy scan — final Alpine image (SARIF + High/Critical fixable gate)
+      - name: Trivy scan — final Alpine image (SARIF)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ steps.final_img.outputs.ref }}
@@ -151,6 +151,16 @@ jobs:
           trivyignores: .trivyignore.yaml
           format: sarif
           output: trivy-image.sarif
+          exit-code: '0'
+
+      - name: Trivy scan — final Alpine image (table + High/Critical fixable gate)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.final_img.outputs.ref }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          trivyignores: .trivyignore.yaml
+          format: table
           exit-code: '1'
 
       - name: Trivy scan — DSH & dsh-tui lockfiles (SARIF)
@@ -180,16 +190,16 @@ jobs:
           sarif_file: trivy-deps.sarif
           category: trivy-dsh-deps
 
-      - name: Log in to GHCR on main push (SHA-pinned)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Log in to GHCR on main (SHA-pinned)
+        if: success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push audited, Copa-patched & Trivy-verified image to GHCR on main push
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Push audited, Copa-patched & Trivy-verified image to GHCR on main
+        if: success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         env:
           SRC: ${{ steps.final_img.outputs.ref }}
           DST: ${{ steps.ver.outputs.ghcr_image }}
