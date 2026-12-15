@@ -136,7 +136,7 @@ jobs:
           image: ${{ steps.ver.outputs.image_local }}
           image-report: trivy-os-report.json
           patched-tag: ${{ steps.ver.outputs.dsh_version }}-patched-${{ matrix.arch }}
-          copa-version: '0.15.0'
+          copa-version: '0.15.1'
           format: openvex
           output: copa-vex.json
 
