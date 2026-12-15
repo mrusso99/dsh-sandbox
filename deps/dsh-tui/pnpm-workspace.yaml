@@ -4,4 +4,4 @@ packages:
 nodeLinker: hoisted
 autoInstallPeers: false
 minimumReleaseAgeExclude:
-  - '@deepseek-harness-tui/dsh-tui@0.21.2'
+  - '@deepseek-harness-tui/dsh-tui@0.21.3'

@@ -25,6 +25,11 @@ ui:
   static_use_hash: true
 
 # Tor (.onion) engines cannot work without a Tor proxy — disable them instead of failing at boot.
+#
+# General-search engine pool: SearXNG's default set is dominated by duckduckgo and google cse,
+# which quickly answer a single host IP with CAPTCHA / "Suspended: too many requests" (leaving
+# zero results). Enable several independent engines instead so queries fan out and one engine's
+# rate limit doesn't empty the response.
 engines:
   - name: ahmia
     disabled: true
@@ -32,4 +37,22 @@ engines:
     disabled: true
   # Reverse image search (mcp-searxng's reverse_image_search); off by default in SearXNG.
   - name: tineye
+    disabled: false
+  # Keep DuckDuckGo enabled; SearXNG auto-suspends it briefly if it answers with a CAPTCHA.
+  - name: duckduckgo
+    disabled: false
+  - name: google cse
+    disabled: true
+  - name: bing
+    disabled: true
+  # Independent general engines that work without API keys.
+  - name: brave
+    disabled: false
+  - name: google
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: seznam
+    disabled: false
+  - name: mwmbl
     disabled: false
