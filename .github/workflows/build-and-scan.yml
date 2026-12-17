@@ -11,6 +11,7 @@ on:
       - 'Sandboxfile'
       - 'models.patch.yml*'
       - 'egress-allowlist.txt'
+      - 'egress-docs.txt'
       - 'hardened-*.patch.yml*'
       - 'dsh-entrypoint.sh'
       - 'scripts/**'
@@ -30,6 +31,7 @@ on:
       - 'Sandboxfile'
       - 'models.patch.yml*'
       - 'egress-allowlist.txt'
+      - 'egress-docs.txt'
       - 'hardened-*.patch.yml*'
       - 'dsh-entrypoint.sh'
       - 'scripts/**'
@@ -250,6 +252,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - name: Set up Docker Buildx (SHA-pinned)
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -262,6 +266,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Merge linux/amd64 + linux/arm64 into multi-arch tags
+        id: merge
         env:
           REPO: ${{ github.repository }}
           VER: ${{ needs.build-patch-scan.outputs.dsh_version }}
@@ -275,4 +280,16 @@ jobs:
             -t "${DST}:latest" \
             "${DST}:${VER}-amd64" \
             "${DST}:${VER}-arm64"
+          DIGEST="$(docker buildx imagetools inspect "${DST}:${VER}" --format '{{.Manifest.Digest}}')"
+          {
+            echo "subject_name=${DST}"
+            echo "subject_digest=${DIGEST}"
+          } >> "$GITHUB_OUTPUT"
           docker buildx imagetools inspect "${DST}:${VER}"
+
+      - name: Attest multi-arch image SLSA build provenance (SHA-pinned)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.merge.outputs.subject_name }}
+          subject-digest: ${{ steps.merge.outputs.subject_digest }}
+          push-to-registry: true

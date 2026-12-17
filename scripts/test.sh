@@ -257,20 +257,25 @@ for forbidden in ("LOCAL_LLM_PROVIDER", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL")
     assert forbidden not in env, f"{forbidden} must NOT be pinned in Sandboxfile (overrides models.patch.yml)"
 PYEOF
 
-  run_check "Egress allowlist hygiene (egress-allowlist.txt)" python3 - "$ROOT_DIR" <<'PYEOF'
+  run_check "Egress allowlist hygiene (egress-allowlist.txt & egress-docs.txt)" python3 - "$ROOT_DIR" <<'PYEOF'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
-lines = []
-for raw in (root / "egress-allowlist.txt").read_text().splitlines():
-    entry = raw.split("#", 1)[0].strip()
-    if entry:
-        lines.append(entry)
-assert len(lines) >= 10, f"Expected populated egress-allowlist.txt, found {len(lines)} entries"
-for e in lines:
-    host = e.split(":", 1)[0]
-    assert host not in ("*", "all", "public", "any", "0.0.0.0/0"), f"Overly broad entry in egress-allowlist.txt: {e}"
-    if host.startswith("*."):
-        assert host.count(".") >= 2, f"Wildcard must have >=2 domain labels in egress-allowlist.txt: {e}"
+for rel in ("egress-allowlist.txt", "egress-docs.txt"):
+    lines = []
+    for raw in (root / rel).read_text().splitlines():
+        entry = raw.split("#", 1)[0].strip()
+        if entry:
+            lines.append(entry)
+    assert len(lines) >= 10, f"Expected populated {rel}, found {len(lines)} entries"
+    for e in lines:
+        host = e.split(":", 1)[0]
+        assert host not in ("*", "all", "public", "any", "0.0.0.0/0"), f"Overly broad entry in {rel}: {e}"
+        if host.startswith("*."):
+            assert host.count(".") >= 2, f"Wildcard must have >=2 domain labels in {rel}: {e}"
+    if rel == "egress-docs.txt":
+        hosts = {e.split(":", 1)[0] for e in lines}
+        for forbidden in ("github.com", "api.github.com", "gitlab.com", "huggingface.co", "registry.npmjs.org", "pypi.org"):
+            assert forbidden not in hosts, f"UGC/registry host {forbidden} must NOT be in egress-docs.txt"
 PYEOF
 
   run_check "dsh-sbx CLI fail-closed, parsing & dry-run unit tests" bash -c '
@@ -333,6 +338,93 @@ PYEOF
     EPH_OUT="$("$SBX" --dry-run --airgapped --ephemeral-state)"
     echo "$EPH_OUT" | grep -q "DSH_GUEST_HOME=/tmp/dsh-ephemeral-home"
     echo "$EPH_OUT" | grep -q "DSH_HOME=/tmp/dsh-ephemeral-home/.dsh"
+
+    # 10b. --docs-only loads read-only docs allowlist and excludes GitHub/UGC platforms
+    DOCS_OUT="$("$SBX" --dry-run --docs-only)"
+    echo "$DOCS_OUT" | grep -q "allow@docs.rs:tcp:443"
+    ! echo "$DOCS_OUT" | grep -q "allow@api.github.com"
+    ! echo "$DOCS_OUT" | grep -q "allow@github.com"
+
+    # 10c. Workspace isolation modes (--ro, --copy-workspace, --worktree) & mutual exclusion
+    RO_OUT="$("$SBX" --dry-run --airgapped --ro)"
+    echo "$RO_OUT" | grep -qE ":/workspace:ro\\\\?,"
+    COPY_OUT="$("$SBX" --dry-run --airgapped --copy-workspace)"
+    echo "$COPY_OUT" | grep -qE ":/tmp/dsh-workspace-src:ro\\\\?,"
+    echo "$COPY_OUT" | grep -q "DSH_COPY_WORKSPACE_FROM=/tmp/dsh-workspace-src"
+    ! echo "$COPY_OUT" | grep -q ":/workspace:rw"
+    WT_OUT="$("$SBX" --dry-run --airgapped --worktree)"
+    echo "$WT_OUT" | grep -q "dsh-worktree.DRY_RUN:/workspace:rw"
+    ! "$SBX" --dry-run --ro --copy-workspace >/dev/null 2>&1
+    ! "$SBX" --dry-run --ro --worktree >/dev/null 2>&1
+    ! "$SBX" --dry-run --copy-workspace --worktree >/dev/null 2>&1
+
+    # 10d. Per-project --state, resource overrides (--cpus/--memory/--disk), and fail-closed validation
+    STATE_OUT="$("$SBX" --dry-run --airgapped --state my_proj.1 --cpus 6 --memory 8G --disk 40G)"
+    echo "$STATE_OUT" | grep -qE -- "--mount-named dsh-state-my_proj\\.1:/home/node/\\.dsh-state/my_proj\\.1:uid=1000\\\\?,gid=1000"
+    echo "$STATE_OUT" | grep -q "DSH_GUEST_HOME=/home/node/.dsh-state/my_proj.1"
+    echo "$STATE_OUT" | grep -q -- "--cpus 6"
+    echo "$STATE_OUT" | grep -q -- "--memory 8G"
+    echo "$STATE_OUT" | grep -q -- "--root-disk 40G"
+    ! "$SBX" --dry-run --state bad --ephemeral-state >/dev/null 2>&1
+    ! "$SBX" --dry-run --state "../escape" >/dev/null 2>&1
+    ! "$SBX" --dry-run --cpus 0 >/dev/null 2>&1
+    ! "$SBX" --dry-run --memory 4TB >/dev/null 2>&1
+    ! "$SBX" --dry-run --disk 0G >/dev/null 2>&1
+
+    # 10e. --containers respects explicit --cpus/--memory/--disk overrides & --registry-mirror
+    CONT_OVR_OUT="$("$SBX" --dry-run --airgapped --containers --cpus 6 --memory 8G --disk 30G --registry-mirror)"
+    echo "$CONT_OVR_OUT" | grep -q -- "--cpus 6"
+    echo "$CONT_OVR_OUT" | grep -q -- "--memory 8G"
+    echo "$CONT_OVR_OUT" | grep -qE -- "--root-disk (flat:)?30G"
+    echo "$CONT_OVR_OUT" | grep -q "allow@host:tcp:5000"
+    echo "$CONT_OVR_OUT" | grep -q "DSH_REGISTRY_MIRROR=host.microsandbox.internal:5000"
+
+    # 10f. --github-ro & --github-mcp-ro wire host-proxied --secret rules and fail closed with --no-tls-intercept
+    GH_OUT="$("$SBX" --dry-run --airgapped --github-ro --github-mcp-ro)"
+    echo "$GH_OUT" | grep -qE -- "--secret GH_TOKEN@api\\.github\\.com\\\\?,raw\\.githubusercontent\\.com\\\\?,codeload\\.github\\.com"
+    echo "$GH_OUT" | grep -q -- "--secret GH_GIT_BASIC@github.com"
+    echo "$GH_OUT" | grep -q -- "--secret MCP_GITHUB_TOKEN@api.githubcopilot.com"
+    echo "$GH_OUT" | grep -q "MCP_GITHUB_URL=https://api.githubcopilot.com/mcp/readonly"
+    echo "$GH_OUT" | grep -q -- "--tls-intercept"
+    ! "$SBX" --dry-run --no-tls-intercept --github-ro >/dev/null 2>&1
+    ! "$SBX" --dry-run --no-tls-intercept --github-mcp-ro >/dev/null 2>&1
+
+    # 10g. Git identity, SSH agent/sign & GPG extra-socket are strictly opt-in and fail closed on private keys
+    DEF_OUT="$("$SBX" --dry-run --airgapped)"
+    ! echo "$DEF_OUT" | grep -q "GIT_AUTHOR_NAME="
+    ! echo "$DEF_OUT" | grep -q "DSH_SSH_AGENT_VSOCK_PORT="
+    ! echo "$DEF_OUT" | grep -q "DSH_GPG_AGENT_VSOCK_PORT="
+
+    GIT_ID_OUT="$("$SBX" --dry-run --airgapped --git-name "Alice Dev" --git-email "alice@example.com")"
+    echo "$GIT_ID_OUT" | grep -q "GIT_AUTHOR_NAME="
+    echo "$GIT_ID_OUT" | grep -q "GIT_COMMITTER_EMAIL=alice@example.com"
+    ! "$SBX" --dry-run --git-name "" >/dev/null 2>&1
+    ! "$SBX" --dry-run --git-email "" >/dev/null 2>&1
+
+    TMP_SSH_DIR="$(mktemp -d)"
+    trap "rm -rf \"$TMP_SSH_DIR\"" EXIT
+    printf "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly test@example.com\n" > "$TMP_SSH_DIR/id_test.pub"
+    printf -- "-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----\n" > "$TMP_SSH_DIR/id_test"
+    printf "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n" > "$TMP_SSH_DIR/known_hosts"
+
+    SSH_OUT="$("$SBX" --dry-run --airgapped --ssh-agent --ssh-known-hosts "$TMP_SSH_DIR/known_hosts" --ssh-sign "$TMP_SSH_DIR/id_test.pub")"
+    echo "$SSH_OUT" | grep -q -- "--vsock "
+    echo "$SSH_OUT" | grep -q "DSH_SSH_AGENT_VSOCK_PORT=50022"
+    echo "$SSH_OUT" | grep -q ":/tmp/dsh-ssh-known-hosts:ro"
+    echo "$SSH_OUT" | grep -q "DSH_SSH_SIGN_KEY=key::ssh-ed25519"
+    # Private key file MUST be rejected by --ssh-sign
+    ! "$SBX" --dry-run --ssh-sign "$TMP_SSH_DIR/id_test" >/dev/null 2>&1
+
+    GPG_OUT="$("$SBX" --dry-run --airgapped --gpg-key ABCDEF1234567890)"
+    echo "$GPG_OUT" | grep -q -- "--vsock "
+    echo "$GPG_OUT" | grep -q "DSH_GPG_AGENT_VSOCK_PORT=50023"
+    echo "$GPG_OUT" | grep -q "DSH_GPG_SIGN_KEY=ABCDEF1234567890"
+    echo "$GPG_OUT" | grep -q ":/tmp/dsh-gpg-pubkey.gpg:ro"
+    ! "$SBX" --dry-run --ssh-sign "$TMP_SSH_DIR/id_test.pub" --gpg-key ABCDEF1234567890 >/dev/null 2>&1
+    ! "$SBX" --dry-run --gpg-agent-sock /tmp/fake.sock >/dev/null 2>&1
+    ! "$SBX" --dry-run --gpg-key "$TMP_SSH_DIR/id_test.pub" >/dev/null 2>&1
+    rm -rf "$TMP_SSH_DIR"
+    trap - EXIT
 
     # 11. web --dump-config skips host port publishing
     WEBDUMP_OUT="$("$SBX" --dry-run --airgapped web --dump-config)"
@@ -486,14 +578,48 @@ run_ci_tests() {
         fzf --version >/dev/null
         tree --version >/dev/null
         git --version >/dev/null
+        gh --version >/dev/null
+        make --version >/dev/null
+        ssh -V >/dev/null 2>&1
+        ssh-keygen -? >/dev/null 2>&1 || true
+        gpg --version >/dev/null
+        gpgconf --version >/dev/null
+        ! command -v gpg-agent
+        socat -V | grep -q "WITH_VSOCK"
+        test -d /home/node/.ssh
         curl --version >/dev/null
         ! command -v doas && ! command -v sudo && ! command -v kind
         podman --version >/dev/null
+        test -z "$(docker --version 2>&1 >/dev/null)"
+        docker --version >/dev/null
+        podman-compose --version >/dev/null
+        grep -q "fuse-overlayfs" /etc/containers/storage.conf
+        test -r /etc/containers/registries.conf
+        test -f /etc/containers/nodocker
+        test -d /home/node/.dsh-state
         kubectl version --client >/dev/null
         grype version >/dev/null
         python3 --version >/dev/null
         uv --version >/dev/null
         ! dsh plugin --profile dsh-tui add is-odd >/dev/null 2>&1
+      '
+
+  run_check "Entrypoint wires GH_GIT_BASIC, DSH_SSH_SIGN_KEY & DSH_REGISTRY_MIRROR without mutating repo" \
+    "${CI_ENGINE}" run --rm --network=none \
+      -e GH_GIT_BASIC='$MSB_GH_GIT_BASIC' \
+      -e DSH_SSH_SIGN_KEY='key::ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey' \
+      -e DSH_REGISTRY_MIRROR='host.microsandbox.internal:5000' \
+      "${IMAGE_REF}" /bin/sh -c '
+        set -eu
+        test "$GIT_CONFIG_COUNT" -eq 5
+        test "$(git config --get http.https://github.com/.extraHeader)" = "Authorization: Basic \$MSB_GH_GIT_BASIC"
+        test "$(git config --get gpg.format)" = "ssh"
+        test "$(git config --get user.signingkey)" = "key::ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey"
+        test "$(git config --get commit.gpgsign)" = "true"
+        test "$(git config --get tag.gpgsign)" = "true"
+        test -r "$CONTAINERS_REGISTRIES_CONF"
+        grep -q "host.microsandbox.internal:5000" "$CONTAINERS_REGISTRIES_CONF"
+        grep -q "insecure = true" "$CONTAINERS_REGISTRIES_CONF"
       '
 
   run_check "Entrypoint UID-0 privilege drop (always drops to UID 1000, zero doas/sudo)" bash -c '
@@ -533,6 +659,13 @@ JSEOF
 
         for f in /tmp/cfg-headless.yml /tmp/cfg-tui.yml /tmp/cfg-web.yml /tmp/cfg-acp.yml; do
           check_disabled "$f" session-telemetry-otel
+          grep -q "^- id: mcp-searxng$" "$f"
+          grep -q "MCP_SEARXNG_URL" "$f"
+          grep -q "MCP_SEARXNG_AUTH_TOKEN" "$f"
+          grep -q "^- id: mcp-github$" "$f"
+          grep -q "MCP_GITHUB_URL" "$f"
+          grep -q "MCP_GITHUB_TOKEN" "$f"
+          grep -q "X-MCP-Readonly" "$f"
           grep -q "id: local-coder" "$f"
           grep -q "id: local-fast" "$f"
           grep -q "contextWindow: 131072" "$f"
@@ -725,6 +858,183 @@ assert r[\"block_dsh_plugin_add\"].startswith(\"BLOCKED:\"), r[\"block_dsh_plugi
     echo "$OUT" | grep -q "DSH_HOME_VAL=/tmp/dsh-ephemeral-home/.dsh"
     echo "$OUT" | grep -q "AIRGAP_OK"
   '
+
+  run_check "dsh-sbx --docs-only egress tier (allows docs.rs, blocks api.github.com)" bash -c '
+    set -euo pipefail
+    OUT="$("'"$ROOT_DIR"'/scripts/dsh-sbx" --docs-only --no-searxng /bin/sh -c "
+      curl -fsSI --max-time 6 https://docs.rs | head -n 1 | grep -q 200 && echo DOCS_OK
+      ! curl -fsSI --max-time 4 https://api.github.com >/dev/null 2>&1 && echo GITHUB_BLOCKED_OK
+    ")"
+    echo "$OUT" | grep -q "DOCS_OK"
+    echo "$OUT" | grep -q "GITHUB_BLOCKED_OK"
+  '
+
+  run_check "dsh-sbx --ro & --copy-workspace isolation (host untouched)" bash -c '
+    set -euo pipefail
+    TD="$(mktemp -d)"
+    trap "rm -rf \"$TD\"" EXIT
+    printf "hello\n" > "$TD/file.txt"
+    RO_OUT="$(cd "$TD" && "'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped --ro /bin/sh -c "
+      cat /workspace/file.txt
+      ! touch /workspace/should_fail 2>/dev/null && echo RO_BLOCKED_OK
+    ")"
+    echo "$RO_OUT" | grep -q "hello"
+    echo "$RO_OUT" | grep -q "RO_BLOCKED_OK"
+    test ! -e "$TD/should_fail"
+
+    CP_OUT="$(cd "$TD" && "'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped --copy-workspace /bin/sh -c "
+      cat /workspace/file.txt
+      echo mutated > /workspace/ephemeral_only.txt && echo COPY_WRITE_OK
+    ")"
+    echo "$CP_OUT" | grep -q "COPY_WRITE_OK"
+    test ! -e "$TD/ephemeral_only.txt"
+  '
+
+  run_check "dsh-sbx --worktree isolated git worktree (auto-cleans clean, preserves & audits dirty)" bash -c '
+    set -euo pipefail
+    TD="$(mktemp -d)"
+    WT_DIR=""
+    trap "if [ -n \"$WT_DIR\" ] && [ -d \"$WT_DIR\" ]; then git -C \"$TD\" worktree remove --force \"$WT_DIR\" >/dev/null 2>&1 || rm -rf \"$WT_DIR\"; fi; rm -rf \"$TD\"" EXIT
+    git -C "$TD" init -q
+    git -C "$TD" config user.name "Test"
+    git -C "$TD" config user.email "test@example.com"
+    printf "v1\n" > "$TD/app.txt"
+    git -C "$TD" add app.txt
+    git -C "$TD" commit -qm "init"
+
+    # Clean worktree run auto-removes temporary worktree
+    CLEAN_ERR="$(cd "$TD" && "'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped --worktree /bin/sh -c "cat /workspace/app.txt" 2>&1)"
+    echo "$CLEAN_ERR" | grep -q "Isolated worktree was clean; removing"
+
+    # Dirty worktree run preserves worktree, leaves host untouched, and runs review-diff.sh
+    DIRTY_ERR="$(cd "$TD" && "'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped --worktree /bin/sh -c "printf \"all:\\n\\techo hi\\n\" > /workspace/Makefile" 2>&1)"
+    echo "$DIRTY_ERR" | grep -q "preserving at:"
+    echo "$DIRTY_ERR" | grep -q "Makefile"
+    test ! -e "$TD/Makefile"
+    WT_DIR="$(printf "%s\n" "$DIRTY_ERR" | awk -F"preserving at: " "/preserving at:/{print \$2; exit}")"
+    test -n "$WT_DIR" && test -f "$WT_DIR/Makefile"
+  '
+
+  run_check "dsh-sbx --state per-project named state volume persists across runs" bash -c '
+    set -euo pipefail
+    STATE_ID="regtest-$$"
+    trap "msb volume rm \"dsh-state-${STATE_ID}\" >/dev/null 2>&1 || true" EXIT
+    "'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped --state "$STATE_ID" /bin/sh -c "echo PERSIST_OK > \"\$HOME/.state_probe\"" >/dev/null
+    OUT="$("'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped --state "$STATE_ID" /bin/sh -c "cat \"\$HOME/.state_probe\"")"
+    echo "$OUT" | grep -q "PERSIST_OK"
+  '
+
+  run_check "dsh-sbx --github-ro & --github-mcp-ro expose placeholders only inside KVM" bash -c '
+    set -euo pipefail
+    FAKE_PAT="github_pat_regression_secret_do_not_leak"
+    OUT="$(GH_TOKEN="$FAKE_PAT" "'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped --github-ro --github-mcp-ro /bin/sh -c "
+      echo GH=\$GH_TOKEN
+      echo GIT_HDR=\$(git config --get http.https://github.com/.extraHeader)
+      echo MCP_TOK=\$MCP_GITHUB_TOKEN
+      echo MCP_URL=\$MCP_GITHUB_URL
+    ")"
+    echo "$OUT" | grep -q "GH=\$MSB_GH_TOKEN"
+    echo "$OUT" | grep -q "GIT_HDR=Authorization: Basic \$MSB_GH_GIT_BASIC"
+    echo "$OUT" | grep -q "MCP_TOK=\$MSB_MCP_GITHUB_TOKEN"
+    echo "$OUT" | grep -q "MCP_URL=https://api.githubcopilot.com/mcp/readonly"
+    ! echo "$OUT" | grep -q "$FAKE_PAT"
+  '
+
+  run_check "dsh-sbx --containers rootless Podman + Docker CLI shim + DOCKER_HOST API socket" bash -c '
+    set -euo pipefail
+    OUT="$("'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped --ephemeral-state --containers /bin/sh -c "
+      echo UID=\$(id -u)
+      echo DOCKER_HOST=\$DOCKER_HOST
+      test -S \"\${DOCKER_HOST#unix://}\" && echo SOCK_OK
+      curl -fsS --unix-socket \"\${DOCKER_HOST#unix://}\" http://d/_ping | grep -q OK && echo API_PING_OK
+      podman info --format \"{{.Store.GraphDriverName}}\" | grep -q overlay && echo OVERLAY_OK
+      docker info --format \"{{.Host.OCIRuntime.Name}}\" 2>/dev/null | grep -q crun && echo DOCKER_SHIM_OK
+    ")"
+    echo "$OUT" | grep -q "UID=1000"
+    echo "$OUT" | grep -q "SOCK_OK"
+    echo "$OUT" | grep -q "API_PING_OK"
+    echo "$OUT" | grep -q "OVERLAY_OK"
+    echo "$OUT" | grep -q "DOCKER_SHIM_OK"
+  '
+
+  if command -v ssh-agent >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1; then
+    run_check "dsh-sbx --ssh-agent + --ssh-sign + --git-name/--git-email (air-gapped commit sign via --vsock, zero private key in VM)" bash -c '
+      set -euo pipefail
+      TD="$(mktemp -d)"
+      AGENT_PID=""
+      cleanup_ssh() {
+        [ -n "$AGENT_PID" ] && kill "$AGENT_PID" >/dev/null 2>&1 || true
+        rm -rf "$TD"
+      }
+      trap cleanup_ssh EXIT
+      mkdir -p "$TD/repo" "$TD/keys"
+      git -C "$TD/repo" init -q
+      ssh-keygen -q -t ed25519 -N "" -C "dsh-test@example.com" -f "$TD/keys/id_test"
+      AGENT_SOCK="$TD/agent.sock"
+      eval "$(ssh-agent -a "$AGENT_SOCK" -s)" >/dev/null
+      AGENT_PID="$SSH_AGENT_PID"
+      SSH_AUTH_SOCK="$AGENT_SOCK" ssh-add "$TD/keys/id_test" >/dev/null 2>&1
+
+      OUT="$(cd "$TD/repo" && "'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped \
+        --git-name "Sandbox Tester" --git-email "dsh-test@example.com" \
+        --ssh-agent-sock "$AGENT_SOCK" --ssh-sign "$TD/keys/id_test.pub" \
+        /bin/sh -c "
+          set -eu
+          ssh-add -l | grep -q ED25519 && echo AGENT_OK
+          test -z \"\$(ls -A /home/node/.ssh 2>/dev/null)\" && echo NO_PRIVKEY_IN_VM
+          printf \"signed\n\" > hello.txt
+          git add hello.txt
+          git commit -qm \"ssh signed commit\"
+          echo COMMIT_OK
+        ")"
+      echo "$OUT" | grep -q "AGENT_OK"
+      echo "$OUT" | grep -q "NO_PRIVKEY_IN_VM"
+      echo "$OUT" | grep -q "COMMIT_OK"
+
+      printf "dsh-test@example.com %s\n" "$(cat "$TD/keys/id_test.pub")" > "$TD/allowed_signers"
+      git -C "$TD/repo" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$TD/allowed_signers" verify-commit HEAD >/dev/null 2>&1
+    '
+  else
+    skip "Live --ssh-agent/--ssh-sign KVM test (host ssh-agent/ssh-keygen not found)"
+  fi
+
+  if command -v gpg >/dev/null 2>&1 && command -v gpgconf >/dev/null 2>&1; then
+    run_check "dsh-sbx --gpg-key (air-gapped commit sign via restricted extra-socket over --vsock, zero secret export)" bash -c '
+      set -euo pipefail
+      TD="$(mktemp -d)"
+      HOST_GPG="$TD/gnupg"
+      mkdir -p "$HOST_GPG" "$TD/repo"
+      chmod 0700 "$HOST_GPG"
+      cleanup_gpg() {
+        GNUPGHOME="$HOST_GPG" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+        rm -rf "$TD"
+      }
+      trap cleanup_gpg EXIT
+      git -C "$TD/repo" init -q
+      GNUPGHOME="$HOST_GPG" gpg --batch --passphrase "" --quick-generate-key "DSH Test <dsh-gpg@example.com>" ed25519 sign 1d >/dev/null 2>&1
+      FPR="$(GNUPGHOME="$HOST_GPG" gpg --batch --with-colons --list-keys "dsh-gpg@example.com" | awk -F: "\$1==\"fpr\"{print \$10; exit}")"
+      test -n "$FPR"
+      EXTRA_SOCK="$(GNUPGHOME="$HOST_GPG" gpgconf --list-dirs agent-extra-socket)"
+      test -S "$EXTRA_SOCK"
+
+      OUT="$(cd "$TD/repo" && GNUPGHOME="$HOST_GPG" "'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped \
+        --git-name "DSH Test" --git-email "dsh-gpg@example.com" \
+        --gpg-key "$FPR" \
+        /bin/sh -c "
+          set -eu
+          ! gpg --batch --export-secret-keys \"$FPR\" 2>/dev/null | grep -q . && echo NO_SECRET_EXPORT_OK
+          printf \"gpg-signed\n\" > gpg.txt
+          git add gpg.txt
+          git commit -qm \"gpg signed commit\"
+          echo GPG_COMMIT_OK
+        ")"
+      echo "$OUT" | grep -q "NO_SECRET_EXPORT_OK"
+      echo "$OUT" | grep -q "GPG_COMMIT_OK"
+      GNUPGHOME="$HOST_GPG" git -C "$TD/repo" verify-commit HEAD >/dev/null 2>&1
+    '
+  else
+    skip "Live --gpg-key KVM test (host gpg/gpgconf not found)"
+  fi
 
   run_check "dsh-sbx --secret credential proxy & exfil kill-switch (placeholder only, terminates on exfil)" bash -c '
     set -euo pipefail

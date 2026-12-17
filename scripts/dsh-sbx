@@ -10,21 +10,42 @@
 #
 # Flags (must come BEFORE DSH mode `tui|web|headless|acp` or `--`; supports `--flag val` and `--flag=val`):
 #   --airgapped, --offline    Strict air-gap: disable default allowlist AND SearXNG (local LLM :8000 only)
+#   --docs-only               Use read-only docs allowlist (egress-docs.txt; excludes UGC/git/package hosts)
 #   --no-searxng              Do not expose SearXNG or its MCP server to the sandbox
 #                             ($SEARXNG_URL on host:tcp:8889, MCP_SEARXNG_URL on host:tcp:8890)
 #   --no-allowlist            Skip default egress-allowlist.txt (can still add explicit --allow / --allow-file)
-#   --ephemeral-state         Isolate DSH/TUI state in guest /tmp (do not read/write shared named volumes)
+#   --ro, --readonly-workspace Mount caller's directory read-only at /workspace (for review/audit sessions)
+#   --copy-workspace          Snapshot caller's directory into the ephemeral guest disk (host stays untouched)
+#   --worktree                Run inside an isolated detached git worktree (auto-audits & preserves if dirty)
+#   --review                  Run scripts/review-diff.sh automatically after an rw session exits
+#   --ephemeral-state         Isolate DSH/TUI/Podman state in guest /tmp (do not read/write shared named volumes)
+#   --state <name>            Use a dedicated per-project named state volume (`dsh-state-<name>`)
+#   --cpus <N>                Override microVM vCPU count (default: 2, or 4 with --containers)
+#   --memory <SIZE>           Override microVM RAM (e.g. 4G, 8G; default: 2G, or 4G with --containers)
+#   --disk <SIZE>             Override ephemeral guest root disk size (e.g. 20G, 40G; default: 20G)
 #   --resume, -r <id>         Resume a previous dsh-tui session (also honors host DSH_TUI_RESUME_SESSION)
 #   --model <id>              Override default LLM model for this session (e.g. local-fast)
 #   --provider <name>         Override default LLM provider route (default: from models.patch.yml)
 #   --models-file <path>      Custom host models.patch.yml mounted :ro (default: ./models.patch.yml)
 #   --secret <SPEC>           Safe host-side API key proxy: ENV[:OPTS]@HOST[,HOST...] (guest only sees placeholder!)
 #   --secret-action <act>     Action on secret exfil attempt: block | block-and-log | block-and-terminate (default)
+#   --github-ro               Proxy host GH_TOKEN (or GITHUB_TOKEN) read-only to gh CLI & git HTTPS via --secret
+#   --github-mcp-ro           Enable GitHub's official read-only MCP (/mcp/readonly) via host-proxied --secret
+#   --git-identity            Forward host `git config` user.name & user.email into the VM (opt-in only)
+#   --git-name <name>         Set Git author & committer name inside the VM (opt-in only)
+#   --git-email <email>       Set Git author & committer email inside the VM (opt-in only)
+#   --ssh-agent               Forward host $SSH_AUTH_SOCK over --vsock (zero private keys enter the VM)
+#   --ssh-agent-sock <path>   Forward a specific host SSH agent socket over --vsock (implies --ssh-agent)
+#   --ssh-known-hosts <file>  Mount a specific SSH known_hosts file :ro for host-key verification
+#   --ssh-sign <pub|file|auto> Enable Git SSH commit/tag signing via --ssh-agent (public key only; implies --ssh-agent)
+#   --gpg-key <keyid|auto>    Enable Git GPG commit/tag signing via host gpg-agent extra-socket over --vsock (zero private keys)
+#   --gpg-agent-sock <path>   Override host GnuPG agent socket path (defaults to restricted agent-extra-socket)
 #   --web-port <port>         Host loopback port for `web` mode (default: 3080, bound strictly to 127.0.0.1)
 #   --allow <endpoint>        Allow an extra egress domain/IP (repeatable; bare domains default to :tcp:443)
 #   --allow-file <path>       Load extra authorized egress endpoints from a file (one per line, `#` comments allowed)
 #   --no-tls-intercept        Use DNS/IP filtering (--net-strict false) instead of TLS SNI/Host inspection
-#   --containers              Enable VM-local rootless Podman (pasta + fuse-overlayfs) on a 12G disk (4 vCPU, 4G RAM)
+#   --containers              Enable VM-local rootless Podman + Docker CLI/socket on a 20G disk (4 vCPU, 4G RAM)
+#   --registry-mirror         Use host pull-through OCI registry cache (services/docker-compose.yml, :5000)
 #   --allow-registries        Explicitly add major OCI registry endpoints (strict TLS intercept; deduplicated)
 #   --k8s-context <ctx>       SELECTIVELY pass ONLY ONE minified kubectl context (mounted :ro, scoped single-port egress)
 #   --k8s-kubeconfig <file>   SELECTIVELY pass a dedicated (e.g. read-only ServiceAccount) kubeconfig file (:ro)
@@ -40,15 +61,39 @@ ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 SANDBOXFILE="${DSH_SANDBOXFILE:-$ROOT_DIR/Sandboxfile}"
 
 USE_DEFAULT_ALLOWLIST=1
+USE_DOCS_ONLY=0
 DEFAULT_ALLOWLIST="${DSH_ALLOWLIST_FILE:-$ROOT_DIR/egress-allowlist.txt}"
+DOCS_ALLOWLIST="${DSH_DOCS_ALLOWLIST_FILE:-$ROOT_DIR/egress-docs.txt}"
 # Local SearXNG companion service (services/docker-compose.yml) is exposed by default.
 ENABLE_SEARXNG=1
 SEARXNG_PORT="${SEARXNG_PORT:-8889}"
 MCP_SEARXNG_PORT="${MCP_SEARXNG_PORT:-8890}"
 ENABLE_CONTAINERS=0
+ENABLE_REGISTRY_MIRROR=0
+REGISTRY_MIRROR_PORT="${REGISTRY_MIRROR_PORT:-5000}"
 ALLOW_REGISTRIES=0
+ENABLE_GITHUB_RO=0
+ENABLE_GITHUB_MCP_RO=0
+ENABLE_GIT_IDENTITY=0
+GIT_NAME_OVERRIDE=""
+GIT_EMAIL_OVERRIDE=""
+ENABLE_SSH_AGENT=0
+SSH_AGENT_SOCK_OVERRIDE=""
+SSH_KNOWN_HOSTS_FILE=""
+SSH_SIGN_SPEC=""
+SSH_AGENT_VSOCK_PORT="${DSH_SSH_AGENT_VSOCK_PORT:-50022}"
+GPG_KEY_SPEC=""
+GPG_AGENT_SOCK_OVERRIDE=""
+GPG_AGENT_VSOCK_PORT="${DSH_GPG_AGENT_VSOCK_PORT:-50023}"
 NO_TLS_INTERCEPT=0
+WORKSPACE_MODE="rw"
+WORKSPACE_MODE_SET=0
+AUTO_REVIEW=0
 EPHEMERAL_STATE=0
+STATE_NAME=""
+CPUS_OVERRIDE=""
+MEMORY_OVERRIDE=""
+DISK_OVERRIDE=""
 DRY_RUN=0
 ALLOW_ENDPOINTS=()
 SECRET_SPECS=()
@@ -73,7 +118,7 @@ ROOT_DISK="${DSH_ROOT_DISK:-20G}"
 FLAT_DISK_SIZE="${DSH_FLAT_DISK_SIZE:-${ROOT_DISK}}"
 
 usage() {
-  sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
@@ -84,6 +129,16 @@ validate_port() {
     echo "dsh-sbx: invalid ${label} port '${val}' (expected integer 1-65535)" >&2
     exit 2
   fi
+}
+
+set_workspace_mode() {
+  local mode="$1"
+  if [ "$WORKSPACE_MODE_SET" -eq 1 ] && [ "$WORKSPACE_MODE" != "$mode" ]; then
+    echo "dsh-sbx: --ro, --copy-workspace, and --worktree are mutually exclusive" >&2
+    exit 2
+  fi
+  WORKSPACE_MODE="$mode"
+  WORKSPACE_MODE_SET=1
 }
 
 add_allow_file() {
@@ -114,14 +169,36 @@ while [ "$#" -gt 0 ]; do
   case "$opt" in
     --airgapped|--offline)
       USE_DEFAULT_ALLOWLIST=0
+      USE_DOCS_ONLY=0
       ENABLE_SEARXNG=0
+      shift ;;
+    --docs-only)
+      USE_DEFAULT_ALLOWLIST=0
+      USE_DOCS_ONLY=1
       shift ;;
     --searxng) ENABLE_SEARXNG=1; shift ;;
     --no-searxng) ENABLE_SEARXNG=0; shift ;;
     --no-allowlist)
       USE_DEFAULT_ALLOWLIST=0
+      USE_DOCS_ONLY=0
       shift ;;
+    --ro|--readonly-workspace) set_workspace_mode "ro"; shift ;;
+    --copy-workspace) set_workspace_mode "copy"; shift ;;
+    --worktree) set_workspace_mode "worktree"; shift ;;
+    --review) AUTO_REVIEW=1; shift ;;
     --ephemeral-state) EPHEMERAL_STATE=1; shift ;;
+    --state)
+      if [ "$has_eq" -eq 1 ]; then STATE_NAME="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --state requires a volume profile name" >&2; exit 2; }; STATE_NAME="$2"; shift 2; fi ;;
+    --cpus)
+      if [ "$has_eq" -eq 1 ]; then CPUS_OVERRIDE="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --cpus requires a positive integer" >&2; exit 2; }; CPUS_OVERRIDE="$2"; shift 2; fi ;;
+    --memory)
+      if [ "$has_eq" -eq 1 ]; then MEMORY_OVERRIDE="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --memory requires a size (e.g. 4G)" >&2; exit 2; }; MEMORY_OVERRIDE="$2"; shift 2; fi ;;
+    --disk)
+      if [ "$has_eq" -eq 1 ]; then DISK_OVERRIDE="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --disk requires a size (e.g. 40G)" >&2; exit 2; }; DISK_OVERRIDE="$2"; shift 2; fi ;;
     --dry-run|--print-cmd) DRY_RUN=1; shift ;;
     --resume|-r)
       if [ "$has_eq" -eq 1 ]; then RESUME_SESSION="$val"; shift
@@ -141,6 +218,35 @@ while [ "$#" -gt 0 ]; do
     --secret-action)
       if [ "$has_eq" -eq 1 ]; then SECRET_ACTION="$val"; shift
       else [ "$#" -ge 2 ] || { echo "dsh-sbx: --secret-action requires block|block-and-log|block-and-terminate" >&2; exit 2; }; SECRET_ACTION="$2"; shift 2; fi ;;
+    --github-ro) ENABLE_GITHUB_RO=1; shift ;;
+    --github-mcp-ro) ENABLE_GITHUB_MCP_RO=1; shift ;;
+    --git-identity) ENABLE_GIT_IDENTITY=1; shift ;;
+    --git-name)
+      if [ "$has_eq" -eq 1 ]; then GIT_NAME_OVERRIDE="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --git-name requires a non-empty name" >&2; exit 2; }; GIT_NAME_OVERRIDE="$2"; shift 2; fi
+      [ -n "$GIT_NAME_OVERRIDE" ] || { echo "dsh-sbx: --git-name requires a non-empty name" >&2; exit 2; } ;;
+    --git-email)
+      if [ "$has_eq" -eq 1 ]; then GIT_EMAIL_OVERRIDE="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --git-email requires a non-empty email" >&2; exit 2; }; GIT_EMAIL_OVERRIDE="$2"; shift 2; fi
+      [ -n "$GIT_EMAIL_OVERRIDE" ] || { echo "dsh-sbx: --git-email requires a non-empty email" >&2; exit 2; } ;;
+    --ssh-agent) ENABLE_SSH_AGENT=1; shift ;;
+    --ssh-agent-sock)
+      ENABLE_SSH_AGENT=1
+      if [ "$has_eq" -eq 1 ]; then SSH_AGENT_SOCK_OVERRIDE="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --ssh-agent-sock requires a socket path" >&2; exit 2; }; SSH_AGENT_SOCK_OVERRIDE="$2"; shift 2; fi ;;
+    --ssh-known-hosts)
+      if [ "$has_eq" -eq 1 ]; then SSH_KNOWN_HOSTS_FILE="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --ssh-known-hosts requires a file path" >&2; exit 2; }; SSH_KNOWN_HOSTS_FILE="$2"; shift 2; fi ;;
+    --ssh-sign)
+      ENABLE_SSH_AGENT=1
+      if [ "$has_eq" -eq 1 ]; then SSH_SIGN_SPEC="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --ssh-sign requires a public key, .pub file, or 'auto'" >&2; exit 2; }; SSH_SIGN_SPEC="$2"; shift 2; fi ;;
+    --gpg-key)
+      if [ "$has_eq" -eq 1 ]; then GPG_KEY_SPEC="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --gpg-key requires a GPG key ID/fingerprint or 'auto'" >&2; exit 2; }; GPG_KEY_SPEC="$2"; shift 2; fi ;;
+    --gpg-agent-sock)
+      if [ "$has_eq" -eq 1 ]; then GPG_AGENT_SOCK_OVERRIDE="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --gpg-agent-sock requires a socket path" >&2; exit 2; }; GPG_AGENT_SOCK_OVERRIDE="$2"; shift 2; fi ;;
     --web-port)
       if [ "$has_eq" -eq 1 ]; then WEB_PORT="$val"; shift
       else [ "$#" -ge 2 ] || { echo "dsh-sbx: --web-port requires a port number" >&2; exit 2; }; WEB_PORT="$2"; shift 2; fi ;;
@@ -152,6 +258,7 @@ while [ "$#" -gt 0 ]; do
       else [ "$#" -ge 2 ] || { echo "dsh-sbx: --allow-file requires a file path" >&2; exit 2; }; add_allow_file "$2"; shift 2; fi ;;
     --no-tls-intercept) NO_TLS_INTERCEPT=1; shift ;;
     --containers) ENABLE_CONTAINERS=1; shift ;;
+    --registry-mirror) ENABLE_REGISTRY_MIRROR=1; shift ;;
     --allow-registries) ALLOW_REGISTRIES=1; shift ;;
     --k8s-context)
       if [ "$has_eq" -eq 1 ]; then K8S_CONTEXT="$val"; shift
@@ -181,18 +288,90 @@ esac
 validate_port "web" "$WEB_PORT"
 validate_port "SearXNG" "$SEARXNG_PORT"
 validate_port "MCP SearXNG" "$MCP_SEARXNG_PORT"
+validate_port "registry mirror" "$REGISTRY_MIRROR_PORT"
+validate_port "SSH agent vsock" "$SSH_AGENT_VSOCK_PORT"
+validate_port "GPG agent vsock" "$GPG_AGENT_VSOCK_PORT"
 
-if [ "${#SECRET_SPECS[@]}" -gt 0 ] && [ "$NO_TLS_INTERCEPT" -eq 1 ]; then
-  echo "dsh-sbx: --secret requires TLS interception and cannot be combined with --no-tls-intercept" >&2
+if [ -n "$SSH_SIGN_SPEC" ] && [ -n "$GPG_KEY_SPEC" ]; then
+  echo "dsh-sbx: --ssh-sign and --gpg-key are mutually exclusive" >&2
+  exit 2
+fi
+if [ -n "$GPG_AGENT_SOCK_OVERRIDE" ] && [ -z "$GPG_KEY_SPEC" ]; then
+  echo "dsh-sbx: --gpg-agent-sock requires --gpg-key <keyid|auto>" >&2
+  exit 2
+fi
+if [ -n "$SSH_KNOWN_HOSTS_FILE" ] && [ ! -f "$SSH_KNOWN_HOSTS_FILE" ]; then
+  echo "dsh-sbx: --ssh-known-hosts file not found: ${SSH_KNOWN_HOSTS_FILE}" >&2
   exit 2
 fi
 
-# Guard against accidentally mounting $HOME or system directories read-write into /workspace.
+if [ "$EPHEMERAL_STATE" -eq 1 ] && [ -n "$STATE_NAME" ]; then
+  echo "dsh-sbx: --ephemeral-state and --state are mutually exclusive" >&2
+  exit 2
+fi
+if [ -n "$STATE_NAME" ] && ! [[ "$STATE_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]; then
+  echo "dsh-sbx: invalid --state name '${STATE_NAME}' (expected 1-63 chars matching [A-Za-z0-9._-])" >&2
+  exit 2
+fi
+if [ -n "$CPUS_OVERRIDE" ] && ! [[ "$CPUS_OVERRIDE" =~ ^[1-9][0-9]*$ ]]; then
+  echo "dsh-sbx: invalid --cpus '${CPUS_OVERRIDE}' (expected positive integer)" >&2
+  exit 2
+fi
+if [ -n "$MEMORY_OVERRIDE" ] && ! [[ "$MEMORY_OVERRIDE" =~ ^[1-9][0-9]*[MmGg]$ ]]; then
+  echo "dsh-sbx: invalid --memory '${MEMORY_OVERRIDE}' (expected e.g. 512M, 4G)" >&2
+  exit 2
+fi
+if [ -n "$DISK_OVERRIDE" ]; then
+  if ! [[ "$DISK_OVERRIDE" =~ ^[1-9][0-9]*[MmGg]$ ]]; then
+    echo "dsh-sbx: invalid --disk '${DISK_OVERRIDE}' (expected e.g. 20G, 40G)" >&2
+    exit 2
+  fi
+  ROOT_DISK="$DISK_OVERRIDE"
+  FLAT_DISK_SIZE="$DISK_OVERRIDE"
+fi
+
+# ── Opt-in read-only GitHub helpers (host-proxied via --secret; zero PAT inside VM) ──
+if [ "$ENABLE_GITHUB_RO" -eq 1 ]; then
+  if [ "$DRY_RUN" -eq 0 ]; then
+    GH_RO_VAL="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+    if [ -z "$GH_RO_VAL" ]; then
+      echo "dsh-sbx: --github-ro requires a read-only Fine-Grained PAT exported in GH_TOKEN (or GITHUB_TOKEN)" >&2
+      exit 2
+    fi
+    export GH_TOKEN="$GH_RO_VAL"
+    # Pre-encode HTTP Basic header on the host so git smart-HTTP uses $MSB_GH_GIT_BASIC placeholder.
+    GH_GIT_BASIC="$(printf 'x-access-token:%s' "$GH_RO_VAL" | base64 | tr -d '\r\n')"
+    export GH_GIT_BASIC
+  fi
+  SECRET_SPECS+=(
+    "GH_TOKEN@api.github.com,raw.githubusercontent.com,codeload.github.com"
+    "GH_GIT_BASIC@github.com"
+  )
+fi
+
+if [ "$ENABLE_GITHUB_MCP_RO" -eq 1 ]; then
+  if [ "$DRY_RUN" -eq 0 ]; then
+    GH_MCP_VAL="${MCP_GITHUB_TOKEN:-${GH_TOKEN:-${GITHUB_TOKEN:-}}}"
+    if [ -z "$GH_MCP_VAL" ]; then
+      echo "dsh-sbx: --github-mcp-ro requires a read-only Fine-Grained PAT exported in MCP_GITHUB_TOKEN (or GH_TOKEN / GITHUB_TOKEN)" >&2
+      exit 2
+    fi
+    export MCP_GITHUB_TOKEN="$GH_MCP_VAL"
+  fi
+  SECRET_SPECS+=("MCP_GITHUB_TOKEN@api.githubcopilot.com")
+fi
+
+if [ "${#SECRET_SPECS[@]}" -gt 0 ] && [ "$NO_TLS_INTERCEPT" -eq 1 ]; then
+  echo "dsh-sbx: --secret / --github-ro / --github-mcp-ro require TLS interception and cannot be combined with --no-tls-intercept" >&2
+  exit 2
+fi
+
+# Guard against accidentally mounting $HOME or system directories into /workspace.
 REAL_PWD="$(pwd -P)"
 if [ "${DSH_ALLOW_DANGEROUS_MOUNT:-0}" != "1" ]; then
   case "$REAL_PWD" in
     /|"$HOME"|/etc|/etc/*|/usr|/usr/*|/var|/var/*)
-      echo "dsh-sbx: refusing to mount '${REAL_PWD}' read-write as /workspace (cd into a project dir, or set DSH_ALLOW_DANGEROUS_MOUNT=1)" >&2
+      echo "dsh-sbx: refusing to expose '${REAL_PWD}' as /workspace (cd into a project dir, or set DSH_ALLOW_DANGEROUS_MOUNT=1)" >&2
       exit 1 ;;
   esac
 fi
@@ -206,8 +385,10 @@ if [ "$#" -eq 0 ]; then
   set -- tui
 fi
 
-# Load default egress allowlist unless --no-allowlist or --airgapped was passed
-if [ "$USE_DEFAULT_ALLOWLIST" -eq 1 ] && [ -r "$DEFAULT_ALLOWLIST" ]; then
+# Load default or docs-only egress allowlist unless --no-allowlist or --airgapped was passed
+if [ "$USE_DOCS_ONLY" -eq 1 ]; then
+  add_allow_file "$DOCS_ALLOWLIST"
+elif [ "$USE_DEFAULT_ALLOWLIST" -eq 1 ] && [ -r "$DEFAULT_ALLOWLIST" ]; then
   add_allow_file "$DEFAULT_ALLOWLIST"
 fi
 
@@ -232,23 +413,267 @@ if [ "$ALLOW_REGISTRIES" -eq 1 ]; then
   )
 fi
 
-# Mount the CALLER's directory (resolved through symlinks, so a symlinked cwd such as /tmp or
-# /var/folders is handed to msb as its real path) read-write at /workspace.
-if [ "$DRY_RUN" -eq 0 ]; then
-  echo "[dsh-sbx] workspace: ${REAL_PWD} -> /workspace (rw)" >&2
-fi
+# Expose the CALLER's directory at /workspace according to WORKSPACE_MODE (rw|ro|copy|worktree).
+TMP_KUBE=""
+TMP_GPG_PUB=""
+TMP_WORKTREE=""
+WORKTREE_BASE_HEAD=""
+WORKTREE_KEEP=0
+cleanup() {
+  if [ -n "$TMP_KUBE" ] && [ -f "$TMP_KUBE" ]; then
+    rm -f "$TMP_KUBE"
+  fi
+  if [ "$DRY_RUN" -eq 0 ] && [ -n "$TMP_GPG_PUB" ] && [ -f "$TMP_GPG_PUB" ]; then
+    rm -f "$TMP_GPG_PUB"
+  fi
+  if [ "$DRY_RUN" -eq 0 ] && [ -n "$TMP_WORKTREE" ] && [ -d "$TMP_WORKTREE" ] && [ "$WORKTREE_KEEP" -eq 0 ]; then
+    git -C "$REAL_PWD" worktree remove --force "$TMP_WORKTREE" >/dev/null 2>&1 || rm -rf "$TMP_WORKTREE"
+  fi
+}
+trap cleanup EXIT INT TERM HUP
 MSB_ARGS=(
   run
   --conf "$SANDBOXFILE"
-  --mount-dir "${REAL_PWD}:/workspace:rw,uid=1000,gid=1000,host-perms=mirror"
 )
 
-# ── Isolated ephemeral guest state (never touches shared named volumes) ──
+case "$WORKSPACE_MODE" in
+  rw)
+    if [ "$DRY_RUN" -eq 0 ]; then
+      echo "[dsh-sbx] workspace: ${REAL_PWD} -> /workspace (rw)" >&2
+    fi
+    MSB_ARGS+=(--mount-dir "${REAL_PWD}:/workspace:rw,uid=1000,gid=1000,host-perms=mirror")
+    ;;
+  ro)
+    if [ "$DRY_RUN" -eq 0 ]; then
+      echo "[dsh-sbx] workspace: ${REAL_PWD} -> /workspace (ro)" >&2
+    fi
+    MSB_ARGS+=(--mount-dir "${REAL_PWD}:/workspace:ro,uid=1000,gid=1000,host-perms=mirror")
+    ;;
+  copy)
+    if [ "$DRY_RUN" -eq 0 ]; then
+      echo "[dsh-sbx] workspace: ${REAL_PWD} -> /workspace (ephemeral copy from :ro host mount; host untouched)" >&2
+    fi
+    MSB_ARGS+=(
+      --mount-dir "${REAL_PWD}:/tmp/dsh-workspace-src:ro,uid=1000,gid=1000,host-perms=mirror"
+      -e "DSH_COPY_WORKSPACE_FROM=/tmp/dsh-workspace-src"
+    )
+    ;;
+  worktree)
+    if ! git -C "$REAL_PWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      echo "dsh-sbx: --worktree requires running inside a git repository" >&2
+      exit 1
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+      TMP_WORKTREE="/tmp/dsh-worktree.DRY_RUN"
+    else
+      if [ -n "$(git -C "$REAL_PWD" status --porcelain 2>/dev/null)" ]; then
+        echo "[dsh-sbx] note: --worktree checks out HEAD; uncommitted host changes in ${REAL_PWD} are not included" >&2
+      fi
+      WT_TMP_BASE="${XDG_RUNTIME_DIR:-/tmp}"
+      TMP_WORKTREE="$(mktemp -d "${WT_TMP_BASE%/}/dsh-worktree.XXXXXX")"
+      git -C "$REAL_PWD" worktree add --detach "$TMP_WORKTREE" HEAD >/dev/null
+      WORKTREE_BASE_HEAD="$(git -C "$TMP_WORKTREE" rev-parse HEAD)"
+      echo "[dsh-sbx] workspace: ${TMP_WORKTREE} -> /workspace (isolated git worktree from ${WORKTREE_BASE_HEAD:0:8})" >&2
+    fi
+    MSB_ARGS+=(--mount-dir "${TMP_WORKTREE}:/workspace:rw,uid=1000,gid=1000,host-perms=mirror")
+    ;;
+esac
+
+# ── Isolated ephemeral or per-project named guest state ──
 if [ "$EPHEMERAL_STATE" -eq 1 ]; then
   MSB_ARGS+=(
     -e "DSH_GUEST_HOME=/tmp/dsh-ephemeral-home"
     -e "DSH_HOME=/tmp/dsh-ephemeral-home/.dsh"
   )
+elif [ -n "$STATE_NAME" ]; then
+  STATE_VOL="dsh-state-${STATE_NAME}"
+  STATE_GUEST_DIR="/home/node/.dsh-state/${STATE_NAME}"
+  if [ "$DRY_RUN" -eq 0 ]; then
+    if ! msb volume inspect "$STATE_VOL" >/dev/null 2>&1; then
+      msb volume create "$STATE_VOL" --kind dir >/dev/null
+    fi
+  fi
+  MSB_ARGS+=(
+    --mount-named "${STATE_VOL}:${STATE_GUEST_DIR}:uid=1000,gid=1000"
+    -e "DSH_GUEST_HOME=${STATE_GUEST_DIR}"
+    -e "DSH_HOME=${STATE_GUEST_DIR}/.dsh"
+  )
+fi
+
+# ── Strictly opt-in Git author identity (`--git-identity` / `--git-name` / `--git-email`) ──
+if [ "$ENABLE_GIT_IDENTITY" -eq 1 ] || [ -n "$GIT_NAME_OVERRIDE" ] || [ -n "$GIT_EMAIL_OVERRIDE" ]; then
+  EFFECTIVE_GIT_NAME="$GIT_NAME_OVERRIDE"
+  EFFECTIVE_GIT_EMAIL="$GIT_EMAIL_OVERRIDE"
+  if [ "$ENABLE_GIT_IDENTITY" -eq 1 ] && command -v git >/dev/null 2>&1; then
+    [ -n "$EFFECTIVE_GIT_NAME" ] || EFFECTIVE_GIT_NAME="$(git -C "$REAL_PWD" config --get user.name 2>/dev/null || git config --get user.name 2>/dev/null || true)"
+    [ -n "$EFFECTIVE_GIT_EMAIL" ] || EFFECTIVE_GIT_EMAIL="$(git -C "$REAL_PWD" config --get user.email 2>/dev/null || git config --get user.email 2>/dev/null || true)"
+  fi
+  if [ "$DRY_RUN" -eq 0 ] && [ -z "$EFFECTIVE_GIT_NAME" ] && [ -z "$EFFECTIVE_GIT_EMAIL" ]; then
+    echo "dsh-sbx: --git-identity found neither user.name nor user.email in host git config (pass --git-name / --git-email)" >&2
+    exit 1
+  fi
+  if [ -n "$EFFECTIVE_GIT_NAME" ]; then
+    MSB_ARGS+=(-e "GIT_AUTHOR_NAME=${EFFECTIVE_GIT_NAME}" -e "GIT_COMMITTER_NAME=${EFFECTIVE_GIT_NAME}")
+  fi
+  if [ -n "$EFFECTIVE_GIT_EMAIL" ]; then
+    MSB_ARGS+=(-e "GIT_AUTHOR_EMAIL=${EFFECTIVE_GIT_EMAIL}" -e "GIT_COMMITTER_EMAIL=${EFFECTIVE_GIT_EMAIL}")
+  fi
+fi
+
+# ── Strictly opt-in SSH agent forwarding over `--vsock` (zero private keys enter the VM) ──
+if [ "$ENABLE_SSH_AGENT" -eq 1 ]; then
+  HOST_SSH_SOCK="${SSH_AGENT_SOCK_OVERRIDE:-${SSH_AUTH_SOCK:-}}"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    HOST_SSH_SOCK="${HOST_SSH_SOCK:-/tmp/ssh-agent.DRY_RUN.sock}"
+  else
+    if [ -z "$HOST_SSH_SOCK" ]; then
+      echo "dsh-sbx: --ssh-agent requires SSH_AUTH_SOCK to be set (or pass --ssh-agent-sock <path>)" >&2
+      exit 2
+    fi
+    if [ ! -S "$HOST_SSH_SOCK" ]; then
+      echo "dsh-sbx: SSH agent socket not found or not a Unix socket: ${HOST_SSH_SOCK}" >&2
+      exit 1
+    fi
+    echo "[dsh-sbx] SSH agent forwarding ENABLED via --vsock (private keys stay on host): ${HOST_SSH_SOCK}" >&2
+  fi
+  MSB_ARGS+=(
+    --vsock "${HOST_SSH_SOCK}:${SSH_AGENT_VSOCK_PORT}"
+    -e "DSH_SSH_AGENT_VSOCK_PORT=${SSH_AGENT_VSOCK_PORT}"
+  )
+fi
+
+if [ -n "$SSH_KNOWN_HOSTS_FILE" ]; then
+  MSB_ARGS+=(--mount-file "${SSH_KNOWN_HOSTS_FILE}:/tmp/dsh-ssh-known-hosts:ro,uid=1000,gid=1000")
+fi
+
+# ── Strictly opt-in Git SSH commit/tag signing (public key only; private key stays in host agent) ──
+if [ -n "$SSH_SIGN_SPEC" ]; then
+  RAW_SSH_SIGN="$SSH_SIGN_SPEC"
+  if [ "$RAW_SSH_SIGN" = "auto" ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      RAW_SSH_SIGN="key::ssh-ed25519 DRY_RUN_PUBKEY"
+    else
+      RAW_SSH_SIGN="$(git -C "$REAL_PWD" config --get user.signingkey 2>/dev/null || git config --get user.signingkey 2>/dev/null || true)"
+      if [ -z "$RAW_SSH_SIGN" ]; then
+        echo "dsh-sbx: --ssh-sign auto could not read user.signingkey from host git config" >&2
+        exit 1
+      fi
+    fi
+  fi
+
+  SSH_PUB_LINE=""
+  case "$RAW_SSH_SIGN" in
+    key::*)
+      SSH_PUB_LINE="${RAW_SSH_SIGN#key::}"
+      ;;
+    ssh-*|sk-ssh-*|ecdsa-sha2-*|sk-ecdsa-sha2-*)
+      SSH_PUB_LINE="$RAW_SSH_SIGN"
+      ;;
+    *)
+      # Expand leading ~/ for convenience when sourced from host git config
+      case "$RAW_SSH_SIGN" in
+        \~/*) RAW_SSH_SIGN="${HOME}/${RAW_SSH_SIGN#\~/}" ;;
+      esac
+      if [ -f "$RAW_SSH_SIGN" ]; then
+        if grep -q "PRIVATE KEY" "$RAW_SSH_SIGN" 2>/dev/null; then
+          echo "dsh-sbx: refusing private key file '${RAW_SSH_SIGN}' for --ssh-sign (pass the .pub public key file instead)" >&2
+          exit 2
+        fi
+        SSH_PUB_LINE="$(awk '!/^[[:space:]]*(#|$)/ {print; exit}' "$RAW_SSH_SIGN")"
+      else
+        echo "dsh-sbx: --ssh-sign file not found or invalid public key: ${RAW_SSH_SIGN}" >&2
+        exit 2
+      fi
+      ;;
+  esac
+
+  case "$SSH_PUB_LINE" in
+    ssh-*|sk-ssh-*|ecdsa-sha2-*|sk-ecdsa-sha2-*) ;;
+    *)
+      echo "dsh-sbx: invalid SSH public key for --ssh-sign (expected ssh-ed25519/ssh-rsa/ecdsa-sha2-*/sk-*)" >&2
+      exit 2 ;;
+  esac
+  MSB_ARGS+=(-e "DSH_SSH_SIGN_KEY=key::${SSH_PUB_LINE}")
+fi
+
+# ── Strictly opt-in GPG commit/tag signing via restricted host `extra-socket` over `--vsock` ──
+if [ -n "$GPG_KEY_SPEC" ]; then
+  EFFECTIVE_GPG_KEY="$GPG_KEY_SPEC"
+  if [ "$EFFECTIVE_GPG_KEY" = "auto" ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      EFFECTIVE_GPG_KEY="DRY_RUN_GPG_KEYID"
+    else
+      EFFECTIVE_GPG_KEY="$(git -C "$REAL_PWD" config --get user.signingkey 2>/dev/null || git config --get user.signingkey 2>/dev/null || true)"
+      if [ -z "$EFFECTIVE_GPG_KEY" ]; then
+        echo "dsh-sbx: --gpg-key auto could not read user.signingkey from host git config" >&2
+        exit 1
+      fi
+    fi
+  fi
+
+  case "$EFFECTIVE_GPG_KEY" in
+    key::*|ssh-*|sk-ssh-*|ecdsa-sha2-*|sk-ecdsa-sha2-*|*.pub|/*|~/*)
+      echo "dsh-sbx: --gpg-key expects a GPG key ID/fingerprint, not an SSH key/path ('${EFFECTIVE_GPG_KEY}'; use --ssh-sign)" >&2
+      exit 2 ;;
+  esac
+  if ! [[ "$EFFECTIVE_GPG_KEY" =~ ^[A-Za-z0-9@._+\ :-]{4,128}$ ]]; then
+    echo "dsh-sbx: invalid --gpg-key '${EFFECTIVE_GPG_KEY}'" >&2
+    exit 2
+  fi
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    HOST_GPG_SOCK="${GPG_AGENT_SOCK_OVERRIDE:-/tmp/S.gpg-agent.extra.DRY_RUN}"
+    TMP_GPG_PUB="/tmp/dsh-gpg-pubkey.DRY_RUN.gpg"
+    EFFECTIVE_GPG_FPR="$EFFECTIVE_GPG_KEY"
+  else
+    if ! command -v gpg >/dev/null 2>&1 || ! command -v gpgconf >/dev/null 2>&1; then
+      echo "dsh-sbx: host 'gpg' and 'gpgconf' are required for --gpg-key" >&2
+      exit 127
+    fi
+    HOST_GPG_SOCK="${GPG_AGENT_SOCK_OVERRIDE:-$(gpgconf --list-dirs agent-extra-socket)}"
+    if [ -z "$GPG_AGENT_SOCK_OVERRIDE" ] && [ ! -S "$HOST_GPG_SOCK" ]; then
+      gpgconf --launch gpg-agent >/dev/null 2>&1 || true
+    fi
+    if [ ! -S "$HOST_GPG_SOCK" ]; then
+      echo "dsh-sbx: host GnuPG extra-socket not found: ${HOST_GPG_SOCK} (start gpg-agent or pass --gpg-agent-sock)" >&2
+      exit 1
+    fi
+    if [ -n "$GPG_AGENT_SOCK_OVERRIDE" ]; then
+      case "$HOST_GPG_SOCK" in
+        *extra*) ;;
+        *) echo "[dsh-sbx] warning: --gpg-agent-sock '${HOST_GPG_SOCK}' does not look like a restricted agent-extra-socket" >&2 ;;
+      esac
+    fi
+
+    EFFECTIVE_GPG_FPR="$(gpg --batch --with-colons --list-keys "$EFFECTIVE_GPG_KEY" 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')"
+    if [ -z "$EFFECTIVE_GPG_FPR" ]; then
+      echo "dsh-sbx: GPG public key not found on host for '${EFFECTIVE_GPG_KEY}'" >&2
+      exit 1
+    fi
+    GPG_TMP_BASE="${XDG_RUNTIME_DIR:-/tmp}"
+    TMP_GPG_PUB="$(mktemp "${GPG_TMP_BASE%/}/dsh-gpg-pubkey.XXXXXX")"
+    chmod 0600 "$TMP_GPG_PUB"
+    gpg --batch --export "$EFFECTIVE_GPG_FPR" > "$TMP_GPG_PUB"
+    if [ ! -s "$TMP_GPG_PUB" ]; then
+      echo "dsh-sbx: failed to export public key for GPG key '${EFFECTIVE_GPG_FPR}'" >&2
+      exit 1
+    fi
+    echo "[dsh-sbx] GPG signing ENABLED via restricted extra-socket over --vsock (private keys stay on host)" >&2
+    echo "[dsh-sbx]   Key    : ${EFFECTIVE_GPG_FPR}" >&2
+    echo "[dsh-sbx]   Socket : ${HOST_GPG_SOCK}" >&2
+  fi
+
+  MSB_ARGS+=(
+    --vsock "${HOST_GPG_SOCK}:${GPG_AGENT_VSOCK_PORT}"
+    --mount-file "${TMP_GPG_PUB}:/tmp/dsh-gpg-pubkey.gpg:ro,uid=1000,gid=1000"
+    -e "DSH_GPG_AGENT_VSOCK_PORT=${GPG_AGENT_VSOCK_PORT}"
+    -e "DSH_GPG_SIGN_KEY=${EFFECTIVE_GPG_FPR}"
+  )
+fi
+
+# ── Opt-in official GitHub read-only MCP endpoint ──
+if [ "$ENABLE_GITHUB_MCP_RO" -eq 1 ]; then
+  MSB_ARGS+=(-e "MCP_GITHUB_URL=${MCP_GITHUB_URL:-https://api.githubcopilot.com/mcp/readonly}")
 fi
 
 # ── Host-mounted read-only LLM config (`models.patch.yml`) & session overrides ──
@@ -352,11 +777,25 @@ if [ "$ENABLE_SEARXNG" -eq 1 ]; then
   # official @deepseek-ai/dsh-mcp-client over Streamable HTTP.
   add_net_rule "host:tcp:${MCP_SEARXNG_PORT}"
   MSB_ARGS+=(-e "MCP_SEARXNG_URL=http://host.microsandbox.internal:${MCP_SEARXNG_PORT}/mcp")
+  if [ -n "${MCP_SEARXNG_AUTH_TOKEN:-}" ]; then
+    MSB_ARGS+=(-e "MCP_SEARXNG_AUTH_TOKEN=${MCP_SEARXNG_AUTH_TOKEN}")
+  fi
   if [ "$DRY_RUN" -eq 0 ] && [ -t 2 ]; then
     if ! (exec 3<>"/dev/tcp/127.0.0.1/${SEARXNG_PORT}") 2>/dev/null; then
       echo "[dsh-sbx] note: SearXNG not listening on 127.0.0.1:${SEARXNG_PORT} (start services/docker-compose.yml or pass --no-searxng)" >&2
     elif ! (exec 3<>"/dev/tcp/127.0.0.1/${MCP_SEARXNG_PORT}") 2>/dev/null; then
       echo "[dsh-sbx] note: SearXNG MCP server not listening on 127.0.0.1:${MCP_SEARXNG_PORT} (mcp tools will be unavailable)" >&2
+    fi
+  fi
+fi
+
+# ── Optional host-side pull-through OCI registry mirror (services/docker-compose.yml: registry-mirror) ──
+if [ "$ENABLE_REGISTRY_MIRROR" -eq 1 ]; then
+  add_net_rule "host:tcp:${REGISTRY_MIRROR_PORT}"
+  MSB_ARGS+=(-e "DSH_REGISTRY_MIRROR=host.microsandbox.internal:${REGISTRY_MIRROR_PORT}")
+  if [ "$DRY_RUN" -eq 0 ] && [ -t 2 ]; then
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/${REGISTRY_MIRROR_PORT}") 2>/dev/null; then
+      echo "[dsh-sbx] note: OCI registry mirror not listening on 127.0.0.1:${REGISTRY_MIRROR_PORT} (start with: compose --profile registry up -d)" >&2
     fi
   fi
 fi
@@ -408,7 +847,7 @@ if [ "${#ALLOW_ENDPOINTS[@]}" -gt 0 ]; then
   done
 fi
 
-# ── Opt-in VM-local rootless Podman mode ──
+# ── Opt-in VM-local rootless Podman mode & explicit resource overrides ──
 if [ "$ENABLE_CONTAINERS" -eq 1 ]; then
   # Use flat ext4 rootfs on msb 0.8.5+ (`msb load --materialize`), falling back to sized layered rootfs on 0.8.3.
   # security=default is required for setuid newuidmap/newgidmap (rootless Podman); zero doas/sudo exists in the image.
@@ -417,23 +856,19 @@ if [ "$ENABLE_CONTAINERS" -eq 1 ]; then
     CONTAINER_ROOT_DISK="flat:${FLAT_DISK_SIZE}"
   fi
   ROOT_DISK="$CONTAINER_ROOT_DISK"
-  MSB_ARGS+=(--cpus 4
-    --memory 4G
+  MSB_ARGS+=(
+    --cpus "${CPUS_OVERRIDE:-4}"
+    --memory "${MEMORY_OVERRIDE:-4G}"
     --security default
     --user 0:0
     -e "DSH_MOUNT_RSHARED=1"
   )
+else
+  [ -n "$CPUS_OVERRIDE" ] && MSB_ARGS+=(--cpus "$CPUS_OVERRIDE")
+  [ -n "$MEMORY_OVERRIDE" ] && MSB_ARGS+=(--memory "$MEMORY_OVERRIDE")
 fi
 
 # ── Opt-in selective single-context Kubernetes passthrough (NEVER mounts full ~/.kube/config) ──
-TMP_KUBE=""
-cleanup() {
-  if [ -n "$TMP_KUBE" ] && [ -f "$TMP_KUBE" ]; then
-    rm -f "$TMP_KUBE"
-  fi
-}
-trap cleanup EXIT INT TERM HUP
-
 if [ -n "$K8S_CONTEXT" ] || [ -n "$K8S_KUBECONFIG" ]; then
   if [ -n "$K8S_KUBECONFIG" ] && [ ! -r "$K8S_KUBECONFIG" ]; then
     echo "dsh-sbx: kubeconfig not readable: $K8S_KUBECONFIG" >&2
@@ -565,9 +1000,32 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
-# Note: do NOT use `exec` when TMP_KUBE is set so the EXIT trap always deletes the temporary kubeconfig.
-if [ -n "$TMP_KUBE" ]; then
-  msb "${MSB_ARGS[@]}" -- /usr/local/bin/dsh-sandbox "$@"
+# Note: do NOT use `exec` when cleanup traps or post-session review/worktree logic must run.
+if [ -n "$TMP_KUBE" ] || [ -n "$TMP_GPG_PUB" ] || [ -n "$TMP_WORKTREE" ] || [ "$AUTO_REVIEW" -eq 1 ]; then
+  MSB_RC=0
+  msb "${MSB_ARGS[@]}" -- /usr/local/bin/dsh-sandbox "$@" || MSB_RC=$?
+
+  if [ -n "$TMP_WORKTREE" ] && [ -d "$TMP_WORKTREE" ]; then
+    WT_STATUS="$(git -C "$TMP_WORKTREE" status --porcelain -uall 2>/dev/null || true)"
+    WT_NEW_HEAD="$(git -C "$TMP_WORKTREE" rev-parse HEAD 2>/dev/null || true)"
+    if [ -n "$WT_STATUS" ] || [ "$WT_NEW_HEAD" != "$WORKTREE_BASE_HEAD" ]; then
+      WORKTREE_KEEP=1
+      echo "" >&2
+      echo "[dsh-sbx] Isolated worktree has changes/commits — preserving at: ${TMP_WORKTREE}" >&2
+      (cd "$TMP_WORKTREE" && "${SCRIPT_DIR}/review-diff.sh") >&2 || true
+      echo "[dsh-sbx] Inspect with: cd ${TMP_WORKTREE}" >&2
+      echo "[dsh-sbx] Remove when done: git -C '${REAL_PWD}' worktree remove --force '${TMP_WORKTREE}'" >&2
+    else
+      echo "[dsh-sbx] Isolated worktree was clean; removing ${TMP_WORKTREE}" >&2
+    fi
+  elif [ "$AUTO_REVIEW" -eq 1 ] && [ "$WORKSPACE_MODE" = "rw" ]; then
+    if git -C "$REAL_PWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      echo "" >&2
+      echo "[dsh-sbx] Running post-session persistence-vector review (--review)..." >&2
+      (cd "$REAL_PWD" && "${SCRIPT_DIR}/review-diff.sh") >&2 || true
+    fi
+  fi
+  exit "$MSB_RC"
 else
   exec msb "${MSB_ARGS[@]}" -- /usr/local/bin/dsh-sandbox "$@"
 fi

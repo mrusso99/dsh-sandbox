@@ -57,7 +57,25 @@
         transport: streamable-http
         serverName: searxng
         url: !!js process.env.MCP_SEARXNG_URL || 'http://host.microsandbox.internal:8890/mcp'
-        headers: {}
+        headers: !!js "process.env.MCP_SEARXNG_AUTH_TOKEN ? { Authorization: 'Bearer ' + process.env.MCP_SEARXNG_AUTH_TOKEN } : {}"
+        toolCallTimeoutMs: 60000
+        closeTimeoutMs: 5000
+        expandTemplates: false
+        failOnStartupError: false
+
+    # 4b. Official GitHub Read-Only MCP (`dsh-sbx --github-mcp-ro`):
+    #     Connects to GitHub's hosted `/mcp/readonly` endpoint with `X-MCP-Readonly: true`.
+    #     `$MCP_GITHUB_TOKEN` inside the VM is ONLY an `$MSB_MCP_GITHUB_TOKEN` placeholder;
+    #     microsandbox injects the real read-only Fine-Grained PAT strictly on api.githubcopilot.com.
+    #     Dormant unless `MCP_GITHUB_URL` is set (`dsh-sbx --github-mcp-ro`).
+    - id: mcp-github
+      name: '@deepseek-ai/dsh-mcp-client'
+      disabled: !!js "!process.env.MCP_GITHUB_URL"
+      config:
+        transport: streamable-http
+        serverName: github
+        url: !!js process.env.MCP_GITHUB_URL || 'https://api.githubcopilot.com/mcp/readonly'
+        headers: !!js "process.env.MCP_GITHUB_TOKEN ? { Authorization: 'Bearer ' + process.env.MCP_GITHUB_TOKEN, 'X-MCP-Readonly': 'true' } : { 'X-MCP-Readonly': 'true' }"
         toolCallTimeoutMs: 60000
         closeTimeoutMs: 5000
         expandTemplates: false

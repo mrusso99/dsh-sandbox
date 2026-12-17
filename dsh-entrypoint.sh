@@ -16,6 +16,7 @@ if [ "$(id -u)" -eq 0 ]; then
     chown 1000:1000 /tmp/run-1000
     chmod 0700 /tmp/run-1000
     export XDG_RUNTIME_DIR="/tmp/run-1000"
+    export DSH_CONTAINERS_READY=1
   fi
   if [ "${DSH_ALLOW_ROOT:-0}" != "1" ]; then
     unset DSH_MOUNT_RSHARED
@@ -26,10 +27,141 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
 fi
 
-# Support isolated ephemeral state homes (e.g. `dsh-sbx --ephemeral-state`).
+# Support isolated ephemeral or per-project state homes (`--ephemeral-state`, `--state <name>`).
 if [ -n "${DSH_GUEST_HOME:-}" ]; then
   export HOME="$DSH_GUEST_HOME"
-  mkdir -p "$HOME" "$HOME/.dsh" "$HOME/.dsh-tui" "$HOME/.kube"
+  export XDG_DATA_HOME="$HOME/.local/share"
+  export XDG_CONFIG_HOME="$HOME/.config"
+  mkdir -p "$HOME" "$HOME/.dsh" "$HOME/.dsh-tui" "$HOME/.kube" "$HOME/.local/share/containers" "$HOME/.config/containers"
+fi
+
+# Ephemeral workspace copy mode (`dsh-sbx --copy-workspace`): host dir is mounted `:ro`,
+# copied once into UID-1000-owned ephemeral `/workspace` so the host stays 100% untouched.
+if [ -n "${DSH_COPY_WORKSPACE_FROM:-}" ] && [ -d "${DSH_COPY_WORKSPACE_FROM}" ]; then
+  cp -a "${DSH_COPY_WORKSPACE_FROM}/." /workspace/
+  unset DSH_COPY_WORKSPACE_FROM
+fi
+
+# Opt-in host-side pull-through OCI registry cache (`dsh-sbx --registry-mirror`).
+if [ -n "${DSH_REGISTRY_MIRROR:-}" ]; then
+  MIRROR_CONF="${XDG_RUNTIME_DIR:-/tmp}/dsh-registries.conf"
+  cat > "$MIRROR_CONF" <<REGEOF
+unqualified-search-registries = ["docker.io"]
+
+[[registry]]
+prefix = "docker.io"
+location = "registry-1.docker.io"
+
+[[registry.mirror]]
+location = "${DSH_REGISTRY_MIRROR}"
+insecure = true
+REGEOF
+  export CONTAINERS_REGISTRIES_CONF="$MIRROR_CONF"
+fi
+
+# Start rootless Podman's Docker-compatible API socket in `--containers` mode so
+# `docker compose`, Testcontainers, and Docker SDKs work via `$DOCKER_HOST` while
+# keeping `podman` / `docker` CLI running locally (do NOT set `CONTAINER_HOST`).
+if [ "${DSH_CONTAINERS_READY:-0}" = "1" ]; then
+  unset DSH_CONTAINERS_READY CONTAINER_HOST
+  PODMAN_RUN_DIR="${XDG_RUNTIME_DIR:-/tmp/run-1000}/podman"
+  PODMAN_SOCK="${PODMAN_RUN_DIR}/podman.sock"
+  if command -v podman >/dev/null 2>&1 && [ ! -S "$PODMAN_SOCK" ]; then
+    mkdir -p "$PODMAN_RUN_DIR"
+    chmod 0700 "$PODMAN_RUN_DIR"
+    podman system service --time=0 "unix://${PODMAN_SOCK}" >/dev/null 2>&1 &
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+      [ -S "$PODMAN_SOCK" ] && break
+      sleep 0.05 2>/dev/null || sleep 1
+    done
+  fi
+  export DOCKER_HOST="unix://${PODMAN_SOCK}"
+fi
+
+# Append a Git config entry purely via GIT_CONFIG_* env vars (never touches /workspace/.git/config).
+add_git_cfg() {
+  _k="$1"
+  _v="$2"
+  case "${GIT_CONFIG_COUNT:-0}" in
+    ''|*[!0-9]*) _idx=0 ;;
+    *) _idx="${GIT_CONFIG_COUNT:-0}" ;;
+  esac
+  eval "export GIT_CONFIG_KEY_${_idx}=\"\$_k\""
+  eval "export GIT_CONFIG_VALUE_${_idx}=\"\$_v\""
+  export GIT_CONFIG_COUNT=$((_idx + 1))
+}
+
+# Wire host-proxied read-only GitHub Git smart-HTTP auth (`dsh-sbx --github-ro`).
+# `$GH_GIT_BASIC` is strictly an `$MSB_GH_GIT_BASIC` placeholder inside the VM;
+# microsandbox substitutes the real base64 credential only on HTTPS requests to github.com.
+if [ -n "${GH_GIT_BASIC:-}" ]; then
+  add_git_cfg "http.https://github.com/.extraHeader" "Authorization: Basic ${GH_GIT_BASIC}"
+fi
+
+# Bridge host SSH agent over microsandbox `--vsock` (`dsh-sbx --ssh-agent`).
+# Private keys remain strictly on the host; guest only talks to the forwarded agent socket.
+if [ -n "${DSH_SSH_AGENT_VSOCK_PORT:-}" ]; then
+  SSH_RUN_DIR="${XDG_RUNTIME_DIR:-/tmp/dsh-run-1000}"
+  mkdir -p "$SSH_RUN_DIR"
+  chmod 0700 "$SSH_RUN_DIR"
+  SSH_SOCK="${SSH_RUN_DIR}/ssh-agent.sock"
+  rm -f "$SSH_SOCK"
+  if command -v socat >/dev/null 2>&1; then
+    socat "UNIX-LISTEN:${SSH_SOCK},fork,mode=600" "VSOCK-CONNECT:2:${DSH_SSH_AGENT_VSOCK_PORT}" >/dev/null 2>&1 &
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+      [ -S "$SSH_SOCK" ] && break
+      sleep 0.05 2>/dev/null || sleep 1
+    done
+  fi
+  export SSH_AUTH_SOCK="$SSH_SOCK"
+  unset DSH_SSH_AGENT_VSOCK_PORT
+fi
+
+# Optional read-only known_hosts file (`dsh-sbx --ssh-known-hosts <file>`).
+if [ -r /tmp/dsh-ssh-known-hosts ]; then
+  add_git_cfg "core.sshCommand" "ssh -o UserKnownHostsFile=/tmp/dsh-ssh-known-hosts -o GlobalKnownHostsFile=/dev/null"
+fi
+
+# Optional Git SSH commit/tag signing via forwarded host SSH agent (`dsh-sbx --ssh-sign <pub>`).
+if [ -n "${DSH_SSH_SIGN_KEY:-}" ]; then
+  add_git_cfg "gpg.format" "ssh"
+  add_git_cfg "user.signingkey" "${DSH_SSH_SIGN_KEY}"
+  add_git_cfg "commit.gpgsign" "true"
+  add_git_cfg "tag.gpgsign" "true"
+  unset DSH_SSH_SIGN_KEY
+fi
+
+# Bridge host GnuPG restricted `extra-socket` over microsandbox `--vsock` (`dsh-sbx --gpg-key <id>`).
+# Zero private keys enter the VM; only the public key is imported and host pinentry approves signing.
+if [ -n "${DSH_GPG_AGENT_VSOCK_PORT:-}" ]; then
+  GPG_RUN_HOME="${XDG_RUNTIME_DIR:-/tmp/dsh-run-1000}/gnupg"
+  mkdir -p "$GPG_RUN_HOME"
+  chmod 0700 "$GPG_RUN_HOME"
+  export GNUPGHOME="$GPG_RUN_HOME"
+  printf 'no-autostart\nuse-agent\n' > "${GNUPGHOME}/gpg.conf"
+  chmod 0600 "${GNUPGHOME}/gpg.conf"
+  if [ -r /tmp/dsh-gpg-pubkey.gpg ] && command -v gpg >/dev/null 2>&1; then
+    gpg --batch --quiet --import /tmp/dsh-gpg-pubkey.gpg >/dev/null 2>&1 || true
+  fi
+  if command -v gpgconf >/dev/null 2>&1 && command -v socat >/dev/null 2>&1; then
+    GPG_SOCK="$(gpgconf --list-dirs agent-socket)"
+    mkdir -p "$(dirname "$GPG_SOCK")"
+    chmod 0700 "$(dirname "$GPG_SOCK")"
+    rm -f "$GPG_SOCK"
+    socat "UNIX-LISTEN:${GPG_SOCK},fork,mode=600" "VSOCK-CONNECT:2:${DSH_GPG_AGENT_VSOCK_PORT}" >/dev/null 2>&1 &
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+      [ -S "$GPG_SOCK" ] && break
+      sleep 0.05 2>/dev/null || sleep 1
+    done
+  fi
+  if [ -n "${DSH_GPG_SIGN_KEY:-}" ]; then
+    add_git_cfg "gpg.format" "openpgp"
+    add_git_cfg "user.signingkey" "${DSH_GPG_SIGN_KEY}"
+    add_git_cfg "commit.gpgsign" "true"
+    add_git_cfg "tag.gpgsign" "true"
+    unset DSH_GPG_SIGN_KEY
+  fi
+  unset DSH_GPG_AGENT_VSOCK_PORT
 fi
 
 # Materialize lightweight symlinks from root-owned read-only /opt/dsh-profiles-seed

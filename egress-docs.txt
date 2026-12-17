@@ -1,0 +1,26 @@
+# Read-only technical documentation egress allowlist loaded by `dsh-sbx --docs-only`.
+#
+# Middle tier between full `egress-allowlist.txt` and `--airgapped`:
+#   - Permits HTTPS (:443, `--tls-intercept`, `strict: true`) ONLY to read-only reference
+#     and documentation hosts.
+#   - Intentionally EXCLUDES code-hosting / UGC upload platforms (`github.com`, `api.github.com`,
+#     `gitlab.com`, `huggingface.co`) and package/container registries so a prompt-injected agent
+#     carrying an attacker PAT cannot POST workspace contents out to those platforms.
+#   - Combine with `--no-searxng` if you also want to disable host-side SearXNG web reading.
+
+# ── Developer Documentation & Standards ──
+developer.mozilla.org
+docs.rs
+pkg.go.dev
+docs.python.org
+nodejs.org
+typescriptlang.org
+kubernetes.io
+cert-manager.io
+docs.docker.com
+docs.podman.io
+wiki.archlinux.org
+man.archlinux.org
+docs.kernel.org
+learn.microsoft.com
+arxiv.org

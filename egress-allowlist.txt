@@ -69,6 +69,8 @@ production.cloudfront.docker.com
 ghcr.io
 pkg-containers.githubusercontent.com
 registry.k8s.io
+prod-registry-k8s-io-us-east-1.s3.amazonaws.com
+prod-registry-k8s-io-eu-west-1.s3.amazonaws.com
 quay.io
 cdn01.quay.io
 cdn02.quay.io

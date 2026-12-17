@@ -128,17 +128,24 @@ RUN apk upgrade --no-cache \
       fuse-overlayfs \
       fzf \
       git \
+      github-cli \
+      gpg \
       grype \
       jq \
       kubectl \
       less \
+      make \
+      openssh-client-default \
       passt \
       patch \
       podman \
+      podman-compose \
+      podman-docker \
       procps-ng \
       python3 \
       ripgrep \
       shadow-subids \
+      socat \
       su-exec \
       tree \
       uv \
@@ -153,13 +160,19 @@ RUN apk upgrade --no-cache \
       /home/node/.dsh/attachments \
       /home/node/.dsh/cache \
       /home/node/.dsh-tui \
+      /home/node/.dsh-state \
       /home/node/.kube \
       /home/node/.local/share/containers \
+      /home/node/.ssh \
       /workspace \
+    && chmod 0700 /home/node/.ssh \
     && chmod 0755 /etc/dsh \
     && printf 'node:100000:65536\n' > /etc/subuid \
     && printf 'node:100000:65536\n' > /etc/subgid \
     && printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\nruntime = "crun"\n\n[network]\nnetwork_backend = "netavark"\nfirewall_driver = "none"\ndefault_rootless_network_cmd = "pasta"\n' > /etc/containers/containers.conf \
+    && printf '[storage]\ndriver = "overlay"\n\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' > /etc/containers/storage.conf \
+    && printf 'unqualified-search-registries = ["docker.io"]\n' > /etc/containers/registries.conf \
+    && touch /etc/containers/nodocker \
     && chown -R 1000:1000 /home/node /workspace \
     && rm -rf \
        /usr/local/bin/pnpm /usr/local/bin/pnpx \

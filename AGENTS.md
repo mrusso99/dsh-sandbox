@@ -29,24 +29,24 @@ Respect these rules strictly on every change:
    - Do **not** set `LOCAL_LLM_PROVIDER`, `LOCAL_LLM_BASE_URL`, or `LOCAL_LLM_MODEL` in `Sandboxfile` — doing so silently overrides defaults edited in `models.patch.yml`.
 5. **Secrets & host hygiene:**
    - Never pass real external API keys via plain `-e` env vars; use `dsh-sbx --secret 'ENV[:OPTS]@HOST[,HOST...]'` (guest only sees `$MSB_<ENV>` placeholder).
-   - Never mount host `~/.kube/config` wholesale; use `dsh-sbx --k8s-context` / `--k8s-kubeconfig` (`scripts/k8s-readonly-kubeconfig.sh`).
+   - Never mount host `~/.kube/config`, `~/.ssh`, or `~/.gnupg` wholesale; use `dsh-sbx --k8s-context` / `--k8s-kubeconfig` (`scripts/k8s-readonly-kubeconfig.sh`) and `--vsock` agent forwarding (`--ssh-agent`, `--ssh-sign`, `--gpg-key` via host `agent-extra-socket`) so private keys never enter the VM.
    - Never commit `.env` files or modify user dotfiles (`~/.zshrc`, etc.) outside this repo without explicit permission.
 
 ## 3. Repository Layout
 
 | Path | Role | Rebuild image on edit? |
 |---|---|---|
-| `Dockerfile` | Hash-pinned 2-stage multi-stage Alpine image (`node:24-alpine@sha256:...`, an OCI index covering `linux/amd64` + `linux/arm64`), CLI tools, rootless Podman, `kubectl`, `grype`, `python3` & `uv`, `pnpm` install, package manager removal (zero `doas`/`sudo`/`kind`) | Yes (`./scripts/build.sh`) |
+| `Dockerfile` | Hash-pinned 2-stage multi-stage Alpine image (`node:24-alpine@sha256:...`, an OCI index covering `linux/amd64` + `linux/arm64`), CLI tools (`gh`, `make`, `ssh`, `gpg`, `socat`, …), rootless Podman (`podman-docker`, `podman-compose`), `kubectl`, `grype`, `python3` & `uv`, `pnpm` install, package manager removal (zero `doas`/`sudo`/`kind`/`gpg-agent`) | Yes (`./scripts/build.sh`) |
 | `versions.env` | Single source of truth for `DSH_VERSION`, `DSH_TUI_VERSION` | Yes |
 | `deps/cli/` & `deps/dsh-tui/` | SHA-512 `pnpm-lock.yaml` manifests + Corepack SHA-512 `packageManager` | Yes |
 | `skills/` | Git submodules (commit-SHA pinned, Renovate `git-submodules`) & local custom skills baked read-only into `/opt/dsh-skills` (`skill-filesystem` `customSkillDirs`) | Yes (`./scripts/build.sh`) |
 | `hardened-{base,tui,web}.patch.yml.example` | Tracked generic DSH Cordis overlay templates (local `hardened-*.patch.yml` overrides are gitignored; baked into `/etc/dsh/`, `root:root 0444`) | Yes |
-| `dsh-entrypoint.sh` | Guest entrypoint (`/usr/local/bin/dsh-sandbox`): `rshared` + `/dev/{fuse,net/tun}` (`--containers`), `su-exec` drop to UID 1000, profile seed symlinks, `tui`/`web`/`headless`/`acp` | Yes |
+| `dsh-entrypoint.sh` | Guest entrypoint (`/usr/local/bin/dsh-sandbox`): `rshared` + `/dev/{fuse,net/tun}` + rootless `podman.sock` (`$DOCKER_HOST`) (`--containers`), `su-exec` drop to UID 1000, `--vsock` SSH/GPG agent bridges, `GH_GIT_BASIC` git header, registry mirror config, profile seed symlinks, `tui`/`web`/`headless`/`acp` | Yes |
 | `Sandboxfile` | Base strict air-gapped microsandbox config (`policy: none`, `host:tcp:8000`, persistent state volumes, English locale) | No |
 | `models.patch.yml.example` | Tracked LLM & provider template (copy to gitignored `models.patch.yml`, mounted `:ro` -> `/etc/dsh/models.patch.yml`) | No |
-| `services/docker-compose.yml` | 100% prebuilt, capability-hardened SearXNG (`:8889`, `cap_drop: [ALL]`, `no-new-privileges`, loopback-only) exposed to the sandbox by `dsh-sbx` as `$SEARXNG_URL` + `--net-rule allow@host:tcp:8889` | No |
-| `egress-allowlist.txt` | Default authorized HTTPS (`:443`) egress domain allowlist loaded by `scripts/dsh-sbx` | No |
-| `scripts/dsh-sbx` | Primary fail-closed microsandbox launcher (`--resume`, `--model`, `--provider`, `--secret`, `--allow`, `--allow-file`, `--airgapped`, `--ephemeral-state`, `--web-port`, `--containers`, `--k8s-*`, `--dry-run`) | No |
+| `services/docker-compose.yml` | 100% prebuilt, capability-hardened SearXNG + MCP (`:8889`/`:8890`, optional `MCP_SEARXNG_HARDEN=true`) and pull-through OCI registry mirror (`--profile registry`, `:5000`, `registry:3`) | No |
+| `egress-allowlist.txt` & `egress-docs.txt` | Default developer HTTPS (`:443`) egress allowlist and stricter read-only docs allowlist (`--docs-only`) loaded by `scripts/dsh-sbx` | No |
+| `scripts/dsh-sbx` | Primary fail-closed microsandbox launcher (`--resume`, `--model`, `--provider`, `--secret`, `--github-ro`, `--github-mcp-ro`, `--git-identity`/`--git-name`/`--git-email`, `--ssh-agent`/`--ssh-sign`/`--ssh-known-hosts`, `--gpg-key`, `--allow`, `--allow-file`, `--docs-only`, `--airgapped`, `--ro`, `--copy-workspace`, `--worktree`, `--review`, `--ephemeral-state`, `--state`, `--cpus`, `--memory`, `--disk`, `--web-port`, `--containers`, `--registry-mirror`, `--k8s-*`, `--dry-run`) | No |
 | `scripts/build.sh` | Verifies version parity, auto-detects the container engine (`docker`, else `podman`; `--engine` override) and the host arch (`linux/amd64`/`linux/arm64`), builds `ghcr.io/mrusso99/dsh-sandbox:<DSH_VERSION>` (`--platform <p>` / `--platform linux/amd64,linux/arm64 --push` for a manifest list, `--no-cache` supported), and loads it into `msb` via `<engine> save` (handles `msb 0.8.3` & `0.8.5+`) | No |
 | `scripts/test.sh` | Multi-tier regression suite (`--static`, `--msb`, `--ci`, `--all`) | No |
 | `scripts/canary.sh` + `scripts/canary_guest.mjs` | Live guest boundary isolation canary | No |
@@ -54,7 +54,7 @@ Respect these rules strictly on every change:
 | `scripts/review-diff.sh` | Post-session persistence-vector diff review (hooks & symlinks, `Makefile`, CI, `.cargo/`, `.npmrc`, `AGENTS.md`, etc.) | No |
 | `scripts/skills.sh` | Manages image-baked DSH skills under `skills/` (`list`, `check`, `add <https-url> [name]`, `remove <name>`, `update [name]`; validates `SKILL.md` frontmatter and auto-rolls back invalid repos) | No |
 | `.github/workflows/pr-tests.yml` | SHA-pinned PR regression gate on every PR (`contents: read`): `./scripts/test.sh --static`, ShellCheck, Markdown link check, and `./scripts/test.sh --ci` | No |
-| `.github/workflows/build-and-scan.yml` | SHA-pinned CI: multi-arch (`linux/amd64` on `ubuntu-latest`, `linux/arm64` on `ubuntu-24.04-arm`) build, Trivy OS scan, `project-copacetic/copa-action`, `./scripts/test.sh --ci`, Trivy SARIF + High/Critical gate per arch, then `docker buildx imagetools create` merges both into one manifest list on GHCR | No |
+| `.github/workflows/build-and-scan.yml` | SHA-pinned CI: multi-arch (`linux/amd64` on `ubuntu-latest`, `linux/arm64` on `ubuntu-24.04-arm`) build, Trivy OS scan, `project-copacetic/copa-action`, `./scripts/test.sh --ci`, Trivy SARIF + High/Critical gate per arch, `docker buildx imagetools create` manifest list merge on GHCR, and `actions/attest-build-provenance` SLSA attestation | No |
 | `renovate.json` | Automated weekly SHA/digest/lockfile/version/submodule pinning across Docker, Actions, `versions.env`, `Sandboxfile`, `deps/`, and `skills/` (never automerges DSH/plugin/skill updates) | No |
 | `docs/{architecture,configuration,operations}.md` | Modular architecture, threat-model, configuration, and operations guides | No |
 

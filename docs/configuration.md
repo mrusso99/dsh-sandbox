@@ -97,20 +97,74 @@ dsh-sbx --provider my-gateway --model my-custom-model \
   - Query or body: `--secret 'MY_KEY:query@llm.my-domain.com'` or `--secret 'MY_KEY:body@llm.my-domain.com'`
   - Multiple hosts: `--secret 'MY_KEY@api1.my-domain.com,api2.my-domain.com'`
 
+### Read-Only GitHub Access (`--github-ro` & `--github-mcp-ro`)
+
+Create a **Fine-Grained Personal Access Token** on GitHub scoped strictly to the target repositories with **Read-only** permissions (`Contents`, `Issues`, `Pull requests`, `Metadata`, optionally `Actions`) and a short expiration, export it on your **host** shell, and choose either or both modes:
+
+```bash
+export GH_TOKEN="github_pat_..."
+
+# 1. `gh` CLI + `git clone/fetch` over HTTPS (zero PAT inside VM):
+dsh-sbx --github-ro
+
+# 2. Official GitHub read-only MCP (`https://api.githubcopilot.com/mcp/readonly` + `X-MCP-Readonly: true`):
+#    Can be combined with `--airgapped` so direct `github.com`/`api.github.com` egress stays blocked!
+dsh-sbx --airgapped --github-mcp-ro
+
+# 3. Both together:
+dsh-sbx --github-ro --github-mcp-ro
+```
+
+- **Zero guest exposure:** `--github-ro` passes `GH_TOKEN@api.github.com,raw.githubusercontent.com,codeload.github.com` and pre-encodes `x-access-token:<PAT>` **on the host** into `GH_GIT_BASIC@github.com`. Inside the guest, `gh` sees `$MSB_GH_TOKEN` and `git` receives `http.https://github.com/.extraHeader = Authorization: Basic $MSB_GH_GIT_BASIC` via `GIT_CONFIG_*` env vars (never touching `/workspace/.git/config`).
+- **Exfiltration kill-switch:** Any attempt inside the VM to send `$MSB_GH_TOKEN`, `$MSB_GH_GIT_BASIC`, or `$MSB_MCP_GITHUB_TOKEN` to another domain triggers `block-and-terminate`.
+- **Optional separate token for MCP:** Export `MCP_GITHUB_TOKEN` if you want a distinct PAT from `GH_TOKEN`.
+
+### Opt-In Git Identity, SSH Agent & GPG Signing (Zero Private Keys in VM)
+
+Nothing from host `~/.gitconfig`, `~/.ssh`, or `~/.gnupg` is exposed by default. Pass explicit flags per session when needed—private SSH and GPG keys **never** enter the microVM:
+
+```bash
+# 1. Opt-in Git author/committer identity (host git config or explicit overrides):
+dsh-sbx --git-identity
+dsh-sbx --git-name "Alice Dev" --git-email "alice@example.com"
+
+# 2. SSH agent forwarding over `msb --vsock` (private keys stay on host; pair with ssh-add -c or YubiKey):
+dsh-sbx --ssh-agent --ssh-known-hosts ~/.ssh/known_hosts --allow github.com:tcp:22
+#    Or use a dedicated/filtered agent socket:
+dsh-sbx --ssh-agent-sock /tmp/dedicated-agent.sock --allow github.com:tcp:22
+
+# 3. Git SSH commit/tag signing via forwarded host SSH agent (works completely --airgapped!):
+#    Pass ONLY a .pub public key file, an `ssh-...` string, or `auto` (private key files are rejected):
+dsh-sbx --airgapped --git-identity --ssh-sign ~/.ssh/id_ed25519.pub
+
+# 4. Git GPG commit/tag signing via restricted host `S.gpg-agent.extra` over `--vsock` (works --airgapped!):
+#    Exports ONLY the selected public key (:ro, cleaned up on exit); host pinentry/YubiKey approves every sign,
+#    and GnuPG's extra-socket blocks secret key export, passphrase changes, and trustdb edits:
+dsh-sbx --airgapped --git-identity --gpg-key <KEYID-or-auto>
+```
+
+- **No local `gpg-agent` in the image:** Only Alpine's public-key `gpg` binary is installed (`gpg.conf` enforces `no-autostart`), so guest `gpg` strictly delegates signing operations to the host `agent-extra-socket` over `--vsock`.
+- **Fail-closed guards:** `--ssh-sign` refuses files containing `PRIVATE KEY`; `--ssh-sign` and `--gpg-key` are mutually exclusive; outbound SSH port `22` remains blocked by `smoltcp` unless explicitly allowed (`--allow <host>:tcp:22`).
+
 ---
 
-## 2b. Local Search: SearXNG (optional companion service)
+## 2b. Local Companion Services: SearXNG & OCI Registry Mirror
 
-`services/docker-compose.yml` runs a hardened SearXNG (100% prebuilt, `@sha256:`-pinned images, `cap_drop: [ALL]`, `no-new-privileges`, bound strictly to `127.0.0.1:8889`):
+`services/docker-compose.yml` runs 100% prebuilt, `@sha256:`-pinned, capability-hardened (`cap_drop: [ALL]`, `no-new-privileges`, loopback-only) companion services:
 
 ```bash
 cd services
 cp .env.example .env
-sed -i "s/replace-with-openssl-rand-hex-32/$(openssl rand -hex 32)/" .env   # required SEARXNG_SECRET
+sed -i "s/replace-with-openssl-rand-hex-32/$(openssl rand -hex 32)/" .env   # SEARXNG_SECRET
+sed -i "s/replace-with-openssl-rand-hex-32/$(openssl rand -hex 32)/" .env   # MCP_SEARXNG_AUTH_TOKEN
 podman compose --profile searxng up -d        # or: docker compose …
+podman compose --profile registry up -d       # optional pull-through OCI mirror on 127.0.0.1:5000
 ```
 
-`dsh-sbx` exposes it to the sandbox automatically — `SEARXNG_URL=http://host.microsandbox.internal:8889` plus `--net-rule allow@host:tcp:8889` — and prints a note if nothing is listening. Disable per session with `--no-searxng` (or `--airgapped`), and re-enable after `--airgapped` with `--searxng`.
+- **Hardened SearXNG MCP (`MCP_SEARXNG_HARDEN=true`):** Enables Bearer auth (`MCP_SEARXNG_AUTH_TOKEN`) and strict DNS-rebinding Host/Origin validation on `mcp-searxng` in addition to its built-in DNS-resolving SSRF guard against private/loopback/metadata IPs. Export the matching `MCP_SEARXNG_AUTH_TOKEN` on your host shell so `dsh-sbx` forwards it to `@deepseek-ai/dsh-mcp-client`.
+- **Pull-through OCI registry mirror (`--profile registry`):** Runs official `registry:3` in strict read-only pull-through cache mode (`REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io`, pushes disabled). Launch with `dsh-sbx --containers --registry-mirror` (or `--airgapped --containers --registry-mirror` for cached base images).
+
+`dsh-sbx` exposes SearXNG automatically — `SEARXNG_URL=http://host.microsandbox.internal:8889` plus `--net-rule allow@host:tcp:8889` — and prints a note if nothing is listening. Disable per session with `--no-searxng` (or `--airgapped`), and re-enable after `--airgapped` with `--searxng`.
 
 Inside the sandbox the agent queries it directly:
 
@@ -129,6 +183,7 @@ curl -s "$SEARXNG_URL/search?q=alpine+musl&format=json" | jq -r '.results[].url'
 | Mode | Command | Allowed Outbound Traffic |
 |---|---|---|
 | **Default allowlist** | `dsh-sbx` | Local LLM `:8000` and HTTPS `:443` domains in [egress-allowlist.txt](../egress-allowlist.txt) |
+| **Docs-only tier** | `dsh-sbx --docs-only --no-searxng` | Local LLM `:8000` and read-only technical docs in [egress-docs.txt](../egress-docs.txt) (zero UGC/git/package upload hosts) |
 | **Custom allowlist** | `dsh-sbx --no-allowlist --allow-file ./allow.txt` | Local LLM `:8000` and only endpoints in `./allow.txt` |
 | **Strict air-gap** | `dsh-sbx --airgapped` (or `--no-allowlist`) | Local LLM `:8000` only (zero internet) |
 
@@ -150,10 +205,12 @@ dsh-sbx --dry-run --airgapped
 
 ---
 
-## 4. Locale, Sessions & Web UI
+## 4. Locale, Resources, State & Web UI
 
 - **English UI defaults:** `DSH_TUI_LANG=en` and `LANG=en_US.UTF-8` are pinned in `Dockerfile` and `Sandboxfile`.
-- **Guest disk size:** `dsh-sbx` requests a 20G ephemeral root disk by default (msb's own default is small, and `apk add`/`podman pull` inside the guest fill it fast). Override per session with `DSH_ROOT_DISK=40G dsh-sbx …`; `--containers` uses `DSH_FLAT_DISK_SIZE` (defaults to the same value) as a flat ext4 disk. Persistent state does **not** live on that disk — it lives in the named volumes (`dsh-sessions`, `dsh-storages`, `dsh-attachments`, `dsh-cache`, `dsh-tui-state`, `dsh-containers`), which survive across sessions.
+- **Resources & guest disk size:** Override defaults (`2 vCPU / 2G RAM / 20G disk`, or `4 vCPU / 4G RAM / 20G disk` with `--containers`) per session via `--cpus <N>`, `--memory <SIZE>`, and `--disk <SIZE>` (or `DSH_ROOT_DISK` / `DSH_FLAT_DISK_SIZE`).
+- **State isolation:** By default, 6 shared named volumes persist DSH/TUI/Podman state across projects. Isolate state per project with `--state <name>` (mounts dedicated `dsh-state-<name>` volume) or discard everything on exit with `--ephemeral-state`.
+- **Git author metadata:** Strictly opt-in via `--git-identity`, `--git-name <name>`, and `--git-email <email>` (forwards `GIT_AUTHOR_*` / `GIT_COMMITTER_*` without exposing any keys or `~/.gitconfig`).
 - **Resuming sessions:** `dsh-sbx --resume <session-id>` (or `DSH_TUI_RESUME_SESSION=<id> dsh-sbx`).
 - **Hardened Web UI:** `dsh-sbx web` (or `dsh-sbx --web-port 3081 web`) binds DSH to the guest's `eth0` IPv4 and publishes **only** `127.0.0.1:<port>` on the host with `--public-url` and `--trusted-host` fencing.
 

@@ -5,12 +5,12 @@ Hardened, hash-pinned **Alpine Linux (`node:24-alpine`, musl)** KVM microVM sand
 ## Highlights
 
 - **Hardware KVM boundary:** Ephemeral `libkrun` microVM (`UID 1000:1000`, `security: restricted`), exposing only your current project directory at `/workspace` (refuses `/` and `$HOME`).
-- **Host-enforced egress firewall:** Deny-by-default `smoltcp` netstack (`Sandboxfile`: local OpenAI-compatible LLM on `host:tcp:8000` only), layered by `scripts/dsh-sbx` with `egress-allowlist.txt` (HTTPS `:443` + `--tls-intercept`), `--no-allowlist`, `--allow-file`, and one-flag `--airgapped` lockdown.
-- **Zero-exposure API keys:** Host-side `--secret 'ENV@HOST'` credential proxying with automatic exfiltration kill-switch (`block-and-terminate`) — real API keys never enter the VM.
-- **100% hash-pinned supply chain:** Multi-stage Alpine `Dockerfile` (`@sha256:` pinned), Corepack SHA-512 `pnpm`, SHA-512 `pnpm-lock.yaml` (`--frozen-lockfile --ignore-scripts`), read-only `/opt/dsh-profiles-seed`, zero Node package managers in runtime, plus automated Trivy + Copacetic CI patching.
+- **Host-enforced egress firewall:** Deny-by-default `smoltcp` netstack (`Sandboxfile`: local OpenAI-compatible LLM on `host:tcp:8000` only), layered by `scripts/dsh-sbx` with `egress-allowlist.txt` (HTTPS `:443` + `--tls-intercept`), read-only `--docs-only` (`egress-docs.txt`), `--no-allowlist`, `--allow-file`, and one-flag `--airgapped` lockdown.
+- **Zero-exposure API keys & read-only GitHub:** Host-side `--secret 'ENV@HOST'` credential proxying with automatic exfiltration kill-switch (`block-and-terminate`), plus `--github-ro` (`gh` CLI + `git` HTTPS over `--secret`) and `--github-mcp-ro` (official read-only GitHub MCP) — real tokens never enter the VM.
+- **100% hash-pinned supply chain:** Multi-stage Alpine `Dockerfile` (`@sha256:` pinned), Corepack SHA-512 `pnpm`, SHA-512 `pnpm-lock.yaml` (`--frozen-lockfile --ignore-scripts`), read-only `/opt/dsh-profiles-seed`, zero Node package managers in runtime, automated Trivy + Copacetic CI patching, and SLSA build provenance attestations.
 - **Zero-rebuild model config:** Host-mounted read-only `models.patch.yml` works with any OpenAI-compatible backend (vLLM, llama.cpp, Ollama, LiteLLM, LM Studio, Radiance, or remote APIs). All local `*.patch.yml` overrides are gitignored.
-- **Local search:** Hardened companion SearXNG (`services/docker-compose.yml`, `127.0.0.1:8889`) exposed to the sandbox as `$SEARXNG_URL` with `--net-rule allow@host:tcp:8889` (opt out with `--no-searxng`).
-- **Opt-in capabilities:** Isolated ephemeral state (`--ephemeral-state`), hardened loopback-only Web UI (`dsh-sbx web`), VM-local rootless Podman (`--containers`), and selective read-only `kubectl` passthrough (`--k8s-kubeconfig` / `--k8s-context`).
+- **Hardened local companion services:** Prebuilt, SHA-pinned SearXNG + MCP (`services/docker-compose.yml`, optional `MCP_SEARXNG_HARDEN=true`) and pull-through OCI registry mirror (`--profile registry` + `--registry-mirror`).
+- **Opt-in capabilities:** Workspace isolation (`--ro`, `--copy-workspace`, `--worktree`, `--review`), per-project or ephemeral state (`--state <name>`, `--ephemeral-state`), resource overrides (`--cpus`, `--memory`, `--disk`), opt-in Git identity + zero-private-key SSH/GPG agent forwarding over `--vsock` (`--git-identity`/`--git-name`/`--git-email`, `--ssh-agent`, `--ssh-sign`, `--gpg-key`), hardened loopback-only Web UI (`dsh-sbx web`), VM-local rootless Podman + `docker` CLI/compose/`$DOCKER_HOST` socket (`--containers`), and selective read-only `kubectl` passthrough (`--k8s-kubeconfig` / `--k8s-context`).
 
 ---
 
@@ -57,10 +57,24 @@ dsh-sbx headless --json "audit src/"       # One-shot headless run
 # Strict air-gap (local LLM :8000 only — disables default egress allowlist):
 dsh-sbx --airgapped
 
-# Untrusted third-party repo review (air-gapped + isolated ephemeral state in guest /tmp):
-dsh-sbx --airgapped --ephemeral-state
-# After the session, review workspace persistence vectors before running host commands:
-/path/to/dsh-sandbox/scripts/review-diff.sh
+# Read-only docs tier (reference docs only; excludes GitHub/GitLab/HF/registries):
+dsh-sbx --docs-only --no-searxng
+
+# Untrusted third-party repo review (read-only mount or isolated git worktree + ephemeral state):
+dsh-sbx --airgapped --ephemeral-state --ro
+dsh-sbx --airgapped --ephemeral-state --worktree      # auto-audits & preserves if dirty
+
+# Read-only GitHub access for `gh` CLI, `git` HTTPS, and/or official GitHub MCP (zero PAT inside VM):
+export GH_TOKEN="github_pat_..."                      # Fine-Grained Read-Only PAT
+dsh-sbx --github-ro                                   # gh CLI + git HTTPS via host --secret proxy
+dsh-sbx --airgapped --github-mcp-ro                   # official GitHub read-only MCP only
+
+# Opt-in Git identity & zero-private-key SSH/GPG signing over --vsock (works even --airgapped):
+dsh-sbx --airgapped --git-identity --ssh-sign ~/.ssh/id_ed25519.pub
+dsh-sbx --airgapped --git-identity --gpg-key auto
+
+# VM-local rootless Podman + Docker CLI/compose/`$DOCKER_HOST` socket (+ optional host pull-through cache):
+dsh-sbx --containers --registry-mirror
 
 # Remote LLM provider without ever exposing the API key inside the VM:
 export MY_API_KEY="sk-..."
@@ -92,15 +106,15 @@ dsh-sbx --provider my-gateway --model my-model --secret 'MY_API_KEY@llm.example.
 
 | Path | Role |
 |---|---|
-| `Dockerfile` & `.dockerignore` | Hash-pinned 2-stage Alpine build (`node:24-alpine@sha256:...`), CLI tools, rootless Podman & `kubectl`, zero package managers or `doas`/`sudo` in runtime |
+| `Dockerfile` & `.dockerignore` | Hash-pinned 2-stage Alpine build (`node:24-alpine@sha256:...`), CLI tools (`gh`, `make`, `ssh`, `gpg`, `socat`, `rg`, `fd`, `jq`, …), rootless Podman + `podman-docker`/`podman-compose` & `kubectl`, zero package managers or `doas`/`sudo` in runtime |
 | `versions.env` | Single source of truth for `DSH_VERSION`, `DSH_TUI_VERSION` |
 | `deps/cli/` & `deps/dsh-tui/` | SHA-512 `pnpm-lock.yaml` lockfiles + Corepack SHA-512 `packageManager` + `pnpm-workspace.yaml` security overrides |
 | `skills/` | Image-baked DSH skills (git submodules pinned to commit SHAs & managed by Renovate, plus local custom skills; baked read-only into `/opt/dsh-skills`) |
 | `hardened-{base,tui,web}.patch.yml.example` | Tracked generic Cordis overlays (local `hardened-*.patch.yml` overrides are gitignored; `Dockerfile` falls back to `.example`) |
 | `models.patch.yml.example` | Tracked LLM/provider template (copy to gitignored `models.patch.yml`, mounted `:ro` with zero rebuilds) |
-| `dsh-entrypoint.sh` | Guest entrypoint (`/usr/local/bin/dsh-sandbox`): `rshared` + `/dev/{fuse,net/tun}` setup (`--containers`), `su-exec` drop to UID `1000`, profile seed symlinks |
+| `dsh-entrypoint.sh` | Guest entrypoint (`/usr/local/bin/dsh-sandbox`): `rshared` + `/dev/{fuse,net/tun}` setup + rootless `podman.sock` (`$DOCKER_HOST`), `su-exec` drop to UID `1000`, `--vsock` SSH/GPG agent bridges, `GH_GIT_BASIC` git header, registry mirror, profile seed symlinks |
 | `Sandboxfile` | Air-gapped microsandbox floor (`policy: none`, `host:tcp:8000`, persistent state volumes, English locale) |
-| `egress-allowlist.txt` | Default authorized HTTPS (`:443`) egress domain allowlist loaded by `scripts/dsh-sbx` |
+| `egress-allowlist.txt` & `egress-docs.txt` | Default developer egress allowlist and stricter read-only documentation allowlist (`--docs-only`) |
 | `scripts/dsh-sbx` | Primary fail-closed microsandbox launcher |
 | `scripts/build.sh` | Version-parity check, Docker build (`--no-cache`), and `msb load` |
 | `scripts/test.sh`, `scripts/canary.sh`, `scripts/mock_llama_server.py` | Multi-tier regression suite, live KVM isolation canary, and offline OpenAI-compatible mock server |

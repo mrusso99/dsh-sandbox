@@ -41,12 +41,22 @@ Because `dsh-sbx` runs unprivileged (`1000:1000`, `security: restricted`), the a
 
 When auditing an untrusted third-party repository:
 
-1. **Launch air-gapped with isolated ephemeral state** (never shares your 6 persistent named volumes):
+1. **Choose the strictest workspace & network isolation mode:**
    ```bash
    cd /path/to/untrusted-repo
-   dsh-sbx --airgapped --ephemeral-state
+
+   # Read-only inspection (VM cannot modify a single byte on the host):
+   dsh-sbx --airgapped --ephemeral-state --ro
+
+   # Ephemeral snapshot copy (agent can edit/build/test; host stays 100% untouched):
+   dsh-sbx --airgapped --ephemeral-state --copy-workspace
+
+   # Isolated detached git worktree (auto-audits with review-diff.sh & preserves only if dirty):
+   dsh-sbx --airgapped --ephemeral-state --worktree
+
+   # Or live rw mount with automatic post-session review:
+   dsh-sbx --airgapped --ephemeral-state --review
    ```
-   *(For maximum isolation where the VM cannot touch the host repo at all, copy the repo into a throwaway directory or use `msb run --copy-dir`.)*
 2. **Audit persistence vectors before running any host command** (`git`, `make`, `npm`, `cargo`, `pytest`, IDE tasks):
    ```bash
    /path/to/dsh-sandbox/scripts/review-diff.sh
@@ -57,11 +67,17 @@ When auditing an untrusted third-party repository:
 
 ## 3. Containers & Kubernetes Inside the MicroVM
 
-### VM-Local Rootless Podman (`--containers`)
-Runs rootless Podman (`crun` + `pasta` + `fuse-overlayfs`) on an ephemeral `12G` disk (`4 vCPU`, `4G RAM`). `dsh-entrypoint.sh` sets `mount --make-rshared /` and `chmod 0666 /dev/fuse /dev/net/tun` at boot, then permanently drops to UID `1000:1000` (zero `doas`/`sudo` in the image):
+### VM-Local Rootless Podman & Docker Compatibility (`--containers`)
+Runs rootless Podman (`crun` + `pasta` + `fuse-overlayfs`) with `podman-docker` (`/usr/bin/docker` shim, silenced via `/etc/containers/nodocker`), `podman-compose`, and an auto-started Docker-compatible API socket (`$DOCKER_HOST` at `/tmp/run-1000/podman/podman.sock`) on an ephemeral `20G` disk (`4 vCPU`, `4G RAM`; override via `--cpus`/`--memory`/`--disk`). `dsh-entrypoint.sh` sets `mount --make-rshared /` and `chmod 0666 /dev/fuse /dev/net/tun` at boot, then permanently drops to UID `1000:1000` (zero `doas`/`sudo` in the image):
 
 ```bash
 dsh-sbx --containers
+
+# With optional host pull-through OCI registry mirror (`services/docker-compose.yml --profile registry`):
+dsh-sbx --containers --registry-mirror
+
+# Air-gapped container runs against pre-cached images in the host pull-through mirror:
+dsh-sbx --airgapped --containers --registry-mirror
 ```
 
 ### Selective Real-Cluster `kubectl` Passthrough (Opt-In)
