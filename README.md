@@ -95,6 +95,7 @@ dsh-sbx --provider my-gateway --model my-model --secret 'MY_API_KEY@llm.example.
 | `Dockerfile` & `.dockerignore` | Hash-pinned 2-stage Alpine build (`node:24-alpine@sha256:...`), CLI tools, rootless Podman & `kubectl`, zero package managers or `doas`/`sudo` in runtime |
 | `versions.env` | Single source of truth for `DSH_VERSION`, `DSH_TUI_VERSION` |
 | `deps/cli/` & `deps/dsh-tui/` | SHA-512 `pnpm-lock.yaml` lockfiles + Corepack SHA-512 `packageManager` + `pnpm-workspace.yaml` security overrides |
+| `skills/` | Image-baked DSH skills (git submodules pinned to commit SHAs & managed by Renovate, plus local custom skills; baked read-only into `/opt/dsh-skills`) |
 | `hardened-{base,tui,web}.patch.yml.example` | Tracked generic Cordis overlays (local `hardened-*.patch.yml` overrides are gitignored; `Dockerfile` falls back to `.example`) |
 | `models.patch.yml.example` | Tracked LLM/provider template (copy to gitignored `models.patch.yml`, mounted `:ro` with zero rebuilds) |
 | `dsh-entrypoint.sh` | Guest entrypoint (`/usr/local/bin/dsh-sandbox`): `rshared` + `/dev/{fuse,net/tun}` setup (`--containers`), `su-exec` drop to UID `1000`, profile seed symlinks |
@@ -103,7 +104,7 @@ dsh-sbx --provider my-gateway --model my-model --secret 'MY_API_KEY@llm.example.
 | `scripts/dsh-sbx` | Primary fail-closed microsandbox launcher |
 | `scripts/build.sh` | Version-parity check, Docker build (`--no-cache`), and `msb load` |
 | `scripts/test.sh`, `scripts/canary.sh`, `scripts/mock_llama_server.py` | Multi-tier regression suite, live KVM isolation canary, and offline OpenAI-compatible mock server |
-| `scripts/k8s-readonly-kubeconfig.sh` & `scripts/review-diff.sh` | Short-lived read-only K8s ServiceAccount generator and post-session persistence-vector scanner |
+| `scripts/k8s-readonly-kubeconfig.sh`, `scripts/review-diff.sh`, `scripts/skills.sh` | Short-lived read-only K8s ServiceAccount generator, post-session persistence-vector scanner, and skill submodule manager (`list`/`check`/`add`/`remove`/`update`) |
 | `.github/workflows/{pr-tests,build-and-scan}.yml` & `renovate.json` | SHA-pinned PR regression tests (static + ShellCheck + container E2E), Trivy + Copacetic security CI, and Renovate automation |
 
 ---

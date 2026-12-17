@@ -156,3 +156,23 @@ dsh-sbx --dry-run --airgapped
 - **Guest disk size:** `dsh-sbx` requests a 20G ephemeral root disk by default (msb's own default is small, and `apk add`/`podman pull` inside the guest fill it fast). Override per session with `DSH_ROOT_DISK=40G dsh-sbx …`; `--containers` uses `DSH_FLAT_DISK_SIZE` (defaults to the same value) as a flat ext4 disk. Persistent state does **not** live on that disk — it lives in the named volumes (`dsh-sessions`, `dsh-storages`, `dsh-attachments`, `dsh-cache`, `dsh-tui-state`, `dsh-containers`), which survive across sessions.
 - **Resuming sessions:** `dsh-sbx --resume <session-id>` (or `DSH_TUI_RESUME_SESSION=<id> dsh-sbx`).
 - **Hardened Web UI:** `dsh-sbx web` (or `dsh-sbx --web-port 3081 web`) binds DSH to the guest's `eth0` IPv4 and publishes **only** `127.0.0.1:<port>` on the host with `--public-url` and `--trusted-host` fencing.
+
+---
+
+## 5. Image-Baked Skills (`skills/`)
+
+Skills in [skills/](../skills/README.md) are baked read-only into `/opt/dsh-skills` during the image build and loaded across all DSH profiles (including `--ephemeral-state`) via `skill-filesystem`'s `customSkillDirs` in [hardened-base.patch.yml.example](../hardened-base.patch.yml.example):
+
+```bash
+# Add an upstream skill repo as a commit-SHA-pinned git submodule (tracked by Renovate `git-submodules`):
+./scripts/skills.sh add https://github.com/<owner>/<repo>.git [optional-name]
+./scripts/skills.sh list
+./scripts/skills.sh remove <name>
+
+# Or drop a local skill folder (`skills/<name>/SKILL.md`) or flat file (`skills/<name>.md`), then rebuild:
+./scripts/build.sh
+```
+
+- **Auto-detected layouts:** Flat `skills/<name>.md`, root `skills/<name>/SKILL.md`, and nested multi-harness repos (`skills/<repo>/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`).
+- **Build hygiene:** VCS metadata, tests, evals, and JS lockfiles inside skill repos are stripped during Stage 1 so Trivy never flags a skill's dev tooling, and `/opt/dsh-skills` is owned by `root:root` (`a+rX,a-w`).
+- **Precedence:** Project-level skills in `<workspace>/.dsh/skills` or `<workspace>/.agents/skills` still override `/opt/dsh-skills`.

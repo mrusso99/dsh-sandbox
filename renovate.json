@@ -25,6 +25,9 @@
     "enabled": true,
     "schedule": ["before 7am on monday"]
   },
+  "git-submodules": {
+    "enabled": true
+  },
   "customManagers": [
     {
       "customType": "regex",
@@ -117,6 +120,13 @@
       "description": "Allow prerelease updates for @deepseek-ai/dsh while it remains in 0.x preview",
       "matchPackageNames": ["@deepseek-ai/dsh"],
       "ignoreUnstable": false
+    },
+    {
+      "description": "Group DSH skill git submodule updates weekly (manual review, never automerge)",
+      "matchManagers": ["git-submodules"],
+      "groupName": "dsh-skills",
+      "labels": ["skills", "security-review"],
+      "automerge": false
     }
   ]
 }

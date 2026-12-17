@@ -140,6 +140,7 @@ PYEOF
     bash -n "'"$ROOT_DIR"'/scripts/canary.sh"
     bash -n "'"$ROOT_DIR"'/scripts/k8s-readonly-kubeconfig.sh"
     bash -n "'"$ROOT_DIR"'/scripts/review-diff.sh"
+    bash -n "'"$ROOT_DIR"'/scripts/skills.sh"
     bash -n "'"$ROOT_DIR"'/scripts/test.sh"
     python3 -c "import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_text())" "'"$ROOT_DIR"'/scripts/mock_llama_server.py"
     if command -v node >/dev/null 2>&1; then
@@ -217,13 +218,26 @@ for wf in sorted((root / ".github/workflows").glob("*.yml")):
                 bad = re.findall(r"\$\{\{\s*(?:steps|inputs)\.[^}]+\}\}", run_body)
                 assert not bad, f"Unsafe inline shell interpolation in {wf.name} ({jname}/{step.get('name')}): {bad}"
 
-# 3. Both pnpm lockfiles + SHA-512 packageManager present
+# 4. Both pnpm lockfiles + SHA-512 packageManager present
 for depdir in ["deps/cli", "deps/dsh-tui"]:
     pkg = json.loads((root / depdir / "package.json").read_text())
     pm = pkg.get("packageManager", "")
     assert re.match(r"^pnpm@[0-9]+\.[0-9]+\.[0-9]+\+sha512\.[0-9a-f]{128}$", pm), f"Missing SHA-512 packageManager in {depdir}: {pm}"
     lock = (root / depdir / "pnpm-lock.yaml")
     assert lock.is_file() and "sha512-" in lock.read_text(), f"Missing/invalid SHA-512 pnpm-lock.yaml in {depdir}"
+
+# 5. Image-baked skills in skills/ are initialized (contain SKILL.md directly or under skills/* / .agents/skills/*)
+skills_root = root / "skills"
+assert skills_root.is_dir(), "Missing skills/ directory"
+for entry in sorted(skills_root.iterdir()):
+    if entry.name.startswith(".") or not entry.is_dir():
+        continue
+    has_skill = (
+        (entry / "SKILL.md").is_file()
+        or any((entry / "skills").glob("*/SKILL.md"))
+        or any((entry / ".agents" / "skills").glob("*/SKILL.md"))
+    )
+    assert has_skill, f"skills/{entry.name} has no SKILL.md (run 'git submodule update --init --recursive')"
 PYEOF
 
   run_check "Sandboxfile hardening & single-source-of-truth env invariants" python3 - "$ROOT_DIR" <<'PYEOF'
@@ -324,10 +338,14 @@ PYEOF
     WEBDUMP_OUT="$("$SBX" --dry-run --airgapped web --dump-config)"
     ! echo "$WEBDUMP_OUT" | grep -q "127.0.0.1:3080:3080"
 
-    # 12. k8s-readonly-kubeconfig.sh rejects invalid namespace & duration up front
+    # 12. k8s-readonly-kubeconfig.sh & skills.sh fail-closed checks
     KRO="'"$ROOT_DIR"'/scripts/k8s-readonly-kubeconfig.sh"
     ! "$KRO" "Bad_NS!" /tmp/unused.yaml 4h >/dev/null 2>&1
     ! "$KRO" "staging" /tmp/unused.yaml "forever" >/dev/null 2>&1
+    SKILLS_CLI="'"$ROOT_DIR"'/scripts/skills.sh"
+    "$SKILLS_CLI" check >/dev/null
+    ! "$SKILLS_CLI" add git@github.com:org/repo.git >/dev/null 2>&1
+    ! "$SKILLS_CLI" remove "../escape" >/dev/null 2>&1
 
     # 14. dsh-sbx --k8s-kubeconfig rewrites localhost -> host.microsandbox.internal and rejects multi-cluster files
     TMP_K1="$(mktemp)"
@@ -455,6 +473,11 @@ run_ci_tests() {
         ! touch /etc/dsh/models.patch.yml 2>/dev/null
         ! touch /opt/dsh-cli/tamper 2>/dev/null
         ! touch /opt/dsh-profiles-seed/tamper 2>/dev/null
+        ! touch /opt/dsh-skills/tamper 2>/dev/null
+        test -r /opt/dsh-skills/i-have-adhd/SKILL.md
+        test -r /opt/dsh-skills/asd-ste100-skill/SKILL.md
+        test -z "$(find /opt/dsh-skills -name .git -o -name package-lock.json -o -name pnpm-lock.yaml)"
+        python3 /opt/dsh-skills/asd-ste100-skill/scripts/ste-lint.py --selftest >/dev/null
         dsh --version >/dev/null
         rg --version >/dev/null
         fd --version >/dev/null
@@ -513,6 +536,7 @@ JSEOF
           grep -q "id: local-coder" "$f"
           grep -q "id: local-fast" "$f"
           grep -q "contextWindow: 131072" "$f"
+          grep -q "/opt/dsh-skills" "$f"
         done
         grep -A 25 "^- id: dsh-tui$" /tmp/cfg-tui.yml | grep -q "DSH_TUI_DEFAULT_MODEL"
       '

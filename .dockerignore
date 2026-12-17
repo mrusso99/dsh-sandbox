@@ -7,3 +7,7 @@
 !hardened-tui.patch.yml*
 !hardened-web.patch.yml*
 !dsh-entrypoint.sh
+!skills/
+!skills/**
+skills/**/.git
+skills/**/.git/**

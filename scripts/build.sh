@@ -80,6 +80,18 @@ assert cli_pkg["dependencies"]["@deepseek-ai/dsh"] == dsh_ver, "deps/cli/package
 
 tui_pkg = json.loads((root / "deps/dsh-tui/package.json").read_text())
 assert tui_pkg["dependencies"]["@deepseek-harness-tui/dsh-tui"] == tui_ver, "deps/dsh-tui/package.json DSH_TUI_VERSION mismatch"
+
+skills_root = root / "skills"
+if skills_root.is_dir():
+    for entry in sorted(skills_root.iterdir()):
+        if entry.name.startswith(".") or not entry.is_dir():
+            continue
+        has_skill = (
+            (entry / "SKILL.md").is_file()
+            or any((entry / "skills").glob("*/SKILL.md"))
+            or any((entry / ".agents" / "skills").glob("*/SKILL.md"))
+        )
+        assert has_skill, f"skills/{entry.name} is empty or missing SKILL.md — run: git submodule update --init --recursive"
 PYEOF
 
 IMAGE_TAG="${IMAGE_TAG:-ghcr.io/mrusso99/dsh-sandbox:${DSH_VERSION}}"

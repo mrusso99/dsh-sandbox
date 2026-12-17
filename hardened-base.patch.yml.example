@@ -62,3 +62,11 @@
         closeTimeoutMs: 5000
         expandTemplates: false
         failOnStartupError: false
+
+# 5. Image-baked DSH skills (`/opt/dsh-skills`, root:root read-only, sourced from repo `skills/`).
+#    Loaded across all profiles and `--ephemeral-state` via DSH's official `skill-filesystem`
+#    `customSkillDirs` root (project `.dsh/skills` & `.agents/skills` still take higher precedence).
+- id: skill-filesystem
+  config:
+    customSkillDirs:
+      - /opt/dsh-skills

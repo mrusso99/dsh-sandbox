@@ -54,6 +54,54 @@ RUN --mount=type=cache,id=dsh-corepack-cache,target=/opt/corepack-cache \
     && ln -sfn /opt/dsh-cli/node_modules /opt/dsh-profiles-seed/node_modules \
     && chmod -R a+rX,a-w /opt/dsh-cli /opt/dsh-profiles-seed
 
+# Stage bundled/submodule skills from `skills/` into read-only `/opt/dsh-skills`.
+# Supports flat `skills/<name>.md`, root `skills/<name>/SKILL.md`, and nested multi-harness
+# repos (`skills/<repo>/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`), while
+# stripping VCS metadata, tests/evals, and JS lockfiles so Trivy never flags skill dev tooling.
+COPY skills/ /tmp/dsh-skills-src/
+RUN set -eu \
+    && mkdir -p /opt/dsh-skills \
+    && copy_clean_skill() { \
+         src="$1"; dst="/opt/dsh-skills/$2"; \
+         rm -rf "$dst"; \
+         cp -RL "$src" "$dst"; \
+         rm -rf \
+           "$dst/.git" "$dst/.github" "$dst/.gitignore" \
+           "$dst/.claude-plugin" "$dst/.codex-plugin" "$dst/.devin-plugin" \
+           "$dst/.cursor" "$dst/.opencode" "$dst/.agents" \
+           "$dst/node_modules" "$dst/package.json" "$dst/package-lock.json" \
+           "$dst/pnpm-lock.yaml" "$dst/yarn.lock" \
+           "$dst/tests" "$dst/evals"; \
+       } \
+    && for entry in /tmp/dsh-skills-src/*; do \
+         [ -e "$entry" ] || continue; \
+         base="$(basename "$entry")"; \
+         if [ -f "$entry" ]; then \
+           case "$base" in \
+             README.md|README.*.md) continue ;; \
+             *.md) cp -L "$entry" "/opt/dsh-skills/$base" ;; \
+           esac; \
+         elif [ -d "$entry" ]; then \
+           if [ -f "$entry/SKILL.md" ]; then \
+             copy_clean_skill "$entry" "$base"; \
+           else \
+             found=0; \
+             for sub in "$entry"/skills/*/SKILL.md "$entry"/.agents/skills/*/SKILL.md; do \
+               [ -f "$sub" ] || continue; \
+               sdir="$(dirname "$sub")"; \
+               copy_clean_skill "$sdir" "$(basename "$sdir")"; \
+               found=1; \
+             done; \
+             if [ "$found" -eq 0 ]; then \
+               echo "ERROR: skills/$base has no SKILL.md (did you run 'git submodule update --init --recursive'?)" >&2; \
+               exit 1; \
+             fi; \
+           fi; \
+         fi; \
+       done \
+    && rm -rf /tmp/dsh-skills-src \
+    && chmod -R a+rX,a-w /opt/dsh-skills
+
 # ============================================================================
 # Stage 2: Hardened Runtime Image (Zero Package Managers, Read-Only Seeds)
 # ============================================================================
@@ -120,9 +168,10 @@ RUN apk upgrade --no-cache \
        /usr/local/lib/node_modules/pnpm /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
        /root/.npm /root/.cache /root/.local /tmp/*
 
-# 2. Copy root-owned, read-only DSH CLI and profile seed tree once from builder stage.
+# 2. Copy root-owned, read-only DSH CLI, profile seed tree, and baked skills once from builder stage.
 COPY --from=builder --chown=root:root /opt/dsh-cli /opt/dsh-cli
 COPY --from=builder --chown=root:root /opt/dsh-profiles-seed /opt/dsh-profiles-seed
+COPY --from=builder --chown=root:root /opt/dsh-skills /opt/dsh-skills
 RUN ln -sf /opt/dsh-cli/node_modules/.bin/dsh /usr/local/bin/dsh
 
 # 3. Install immutable hardening overlays and helper launchers (root:root, read-only to UID 1000).

@@ -1,0 +1,6 @@
+[submodule "skills/i-have-adhd"]
+	path = skills/i-have-adhd
+	url = https://github.com/ayghri/i-have-adhd.git
+[submodule "skills/asd-ste100-skill"]
+	path = skills/asd-ste100-skill
+	url = https://github.com/danyuchn/asd-ste100-skill.git
