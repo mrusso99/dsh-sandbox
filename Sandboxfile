@@ -7,7 +7,7 @@
 # Running `msb run --conf Sandboxfile` directly gives the strict air-gapped floor
 # (local LLM host:tcp:8000 only).
 
-image: "ghcr.io/mrusso99/dsh-sandbox:0.3.0-rc.2"
+image: "ghcr.io/mrusso99/dsh-sandbox:0.3.0-rc.3"
 pull_policy: missing
 
 cpus: 2
