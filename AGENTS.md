@@ -39,7 +39,7 @@ Respect these rules strictly on every change:
 | `Dockerfile` | Hash-pinned 2-stage multi-stage Alpine image (`node:24-alpine@sha256:...`, an OCI index covering `linux/amd64` + `linux/arm64`), CLI tools (`gh`, `make`, `ssh`, `gpg`, `socat`, …), rootless Podman (`podman-docker`, `podman-compose`), `kubectl`, `grype`, `python3` & `uv`, `pnpm` install, package manager removal (zero `doas`/`sudo`/`kind`/`gpg-agent`) | Yes (`./scripts/build.sh`) |
 | `versions.env` | Single source of truth for `DSH_VERSION`, `DSH_TUI_VERSION` | Yes |
 | `deps/cli/` & `deps/dsh-tui/` | SHA-512 `pnpm-lock.yaml` manifests + Corepack SHA-512 `packageManager` | Yes |
-| `skills/` | Git submodules (commit-SHA pinned, Renovate `git-submodules`) & local custom skills baked read-only into `/opt/dsh-skills` (`skill-filesystem` `customSkillDirs`) | Yes (`./scripts/build.sh`) |
+| `skills/` | Git submodules (commit-SHA pinned, Renovate `git-submodules`) & local custom skills baked read-only into `/opt/dsh-skills`, discovered via the `<DSH_HOME>/skills` symlink (works in all profiles, incl. web presets) | Yes (`./scripts/build.sh`) |
 | `hardened-{base,tui,web}.patch.yml.example` | Tracked generic DSH Cordis overlay templates (local `hardened-*.patch.yml` overrides are gitignored; baked into `/etc/dsh/`, `root:root 0444`) | Yes |
 | `dsh-entrypoint.sh` | Guest entrypoint (`/usr/local/bin/dsh-sandbox`): `rshared` + `/dev/{fuse,net/tun}` + rootless `podman.sock` (`$DOCKER_HOST`) (`--containers`), `su-exec` drop to UID 1000, `--vsock` SSH/GPG agent bridges, `GH_GIT_BASIC` git header, registry mirror config, profile seed symlinks, `tui`/`web`/`headless`/`acp` | Yes |
 | `Sandboxfile` | Base strict air-gapped microsandbox config (`policy: none`, `host:tcp:8000`, persistent state volumes, English locale) | No |
@@ -72,7 +72,7 @@ Respect these rules strictly on every change:
 
 ## 5. Managing Image-Baked Skills (`skills/`)
 
-Skills under `skills/` are baked read-only into `/opt/dsh-skills` (`root:root`, `a+rX,a-w`) at image build time and registered across all 4 DSH profiles via `skill-filesystem` (`customSkillDirs: [/opt/dsh-skills]` in `hardened-base.patch.yml.example`).
+Skills under `skills/` are baked read-only into `/opt/dsh-skills` (`root:root`, `a+rX,a-w`) at image build time. DSH discovers them via its user-dsh root `<DSH_HOME>/skills` (a symlink to `/opt/dsh-skills`, created in the image and re-created by `dsh-entrypoint.sh` for `--ephemeral-state`), so no `skill-filesystem` `customSkillDirs` config is needed — this also covers the web profile, whose presets mount their own `skill-filesystem` rows. Directory bundles are staged under their frontmatter `name` (DSH requires kebab-case `name` + `description`; invalid skills are skipped silently).
 
 When the user asks to add, update, or remove a skill, always use **`./scripts/skills.sh`** (never hand-edit `.gitmodules` or use SSH URLs):
 
@@ -97,7 +97,7 @@ When the user asks to add, update, or remove a skill, always use **`./scripts/sk
 - **Review before adding:** Before running `./scripts/skills.sh add`, inspect the upstream repo's `SKILL.md` and any bundled `scripts/` for suspicious network calls, prompt injection, or unexpected binaries.
 - **Supported layouts:** `Dockerfile` automatically detects flat `skills/<name>.md`, root `skills/<name>/SKILL.md`, and nested multi-harness repos (`skills/<repo>/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`), stripping `.git`, `.github`, editor plugin wrappers, `tests/`, `evals/`, and JS `package*.json`/lockfiles so Trivy never flags skill dev tooling.
 - **CI & Renovate:** `.gitmodules` must use `https://` URLs so `actions/checkout` (`submodules: recursive`) works without SSH keys. Renovate (`git-submodules` enabled in `renovate.json`) opens grouped `dsh-skills` PRs (`automerge: false`).
-- **Tests:** If a newly added skill includes self-contained scripts or you want regression coverage, check `scripts/test.sh` (`--ci` verifies `/opt/dsh-skills` readability, immutability, and zero `.git`/lockfile leakage).
+- **Tests:** If a newly added skill includes self-contained scripts or you want regression coverage, check `scripts/test.sh` (`--ci` verifies `/opt/dsh-skills` readability, immutability, the `<DSH_HOME>/skills` symlink, and zero `.git`/lockfile leakage).
 
 ## 6. Testing & Verification
 

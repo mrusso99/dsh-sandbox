@@ -109,7 +109,7 @@ dsh-sbx --provider my-gateway --model my-model --secret 'MY_API_KEY@llm.example.
 | `Dockerfile` & `.dockerignore` | Hash-pinned 2-stage Alpine build (`node:24-alpine@sha256:...`), CLI tools (`gh`, `make`, `ssh`, `gpg`, `socat`, `rg`, `fd`, `jq`, …), rootless Podman + `podman-docker`/`podman-compose` & `kubectl`, zero package managers or `doas`/`sudo` in runtime |
 | `versions.env` | Single source of truth for `DSH_VERSION`, `DSH_TUI_VERSION` |
 | `deps/cli/` & `deps/dsh-tui/` | SHA-512 `pnpm-lock.yaml` lockfiles + Corepack SHA-512 `packageManager` + `pnpm-workspace.yaml` security overrides |
-| `skills/` | Image-baked DSH skills (git submodules pinned to commit SHAs & managed by Renovate, plus local custom skills; baked read-only into `/opt/dsh-skills`) |
+| `skills/` | Image-baked DSH skills (git submodules pinned to commit SHAs & managed by Renovate, plus local custom skills; baked read-only into `/opt/dsh-skills` and exposed at `<DSH_HOME>/skills`) |
 | `hardened-{base,tui,web}.patch.yml.example` | Tracked generic Cordis overlays (local `hardened-*.patch.yml` overrides are gitignored; `Dockerfile` falls back to `.example`) |
 | `models.patch.yml.example` | Tracked LLM/provider template (copy to gitignored `models.patch.yml`, mounted `:ro` with zero rebuilds) |
 | `dsh-entrypoint.sh` | Guest entrypoint (`/usr/local/bin/dsh-sandbox`): `rshared` + `/dev/{fuse,net/tun}` setup + rootless `podman.sock` (`$DOCKER_HOST`), `su-exec` drop to UID `1000`, `--vsock` SSH/GPG agent bridges, `GH_GIT_BASIC` git header, registry mirror, profile seed symlinks |

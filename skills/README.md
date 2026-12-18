@@ -1,6 +1,6 @@
 # Image-Baked DSH Skills (`skills/`)
 
-Skills placed in this directory are automatically baked read-only into `/opt/dsh-skills` at image build time and registered with DeepSeek Harness via `skill-filesystem` (`customSkillDirs: [/opt/dsh-skills]` in `hardened-base.patch.yml.example`).
+Skills placed in this directory are automatically baked read-only into `/opt/dsh-skills` at image build time and discovered by DeepSeek Harness via its user-dsh root `<DSH_HOME>/skills` (a symlink to `/opt/dsh-skills`). Directory bundles are staged under their frontmatter `name`, so that name must be valid kebab-case with a `description`.
 
 ## Supported Layouts
 

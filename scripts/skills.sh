@@ -58,6 +58,8 @@ def parse_frontmatter(path: pathlib.Path):
             fm[k] = v
     if not fm.get("name"):
         return None, "frontmatter missing required 'name:' field"
+    if not re.match(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", fm["name"]):
+        return None, f"frontmatter 'name: {fm['name']}' is not valid kebab-case (DSH skips it silently)"
     if not fm.get("description"):
         return None, "frontmatter missing required 'description:' field"
     return fm, None
@@ -106,19 +108,19 @@ for entry in sorted(skills_dir.iterdir()):
         if err:
             errors.append(f"{skill_md.relative_to(skills_dir.parent)}: {err}")
             continue
-        if staged_dir in seen_staged:
-            errors.append(
-                f"duplicate staged directory '/opt/dsh-skills/{staged_dir}' from "
-                f"'{seen_staged[staged_dir]}' and 'skills/{entry.name}'"
-            )
-        seen_staged[staged_dir] = f"skills/{entry.name}"
         sname = fm["name"]
+        if sname in seen_staged:
+            errors.append(
+                f"duplicate staged directory '/opt/dsh-skills/{sname}' from "
+                f"'{seen_staged[sname]}' and 'skills/{entry.name}'"
+            )
+        seen_staged[sname] = f"skills/{entry.name}"
         if sname in seen_names:
             errors.append(
                 f"duplicate skill name '{sname}' in '{seen_names[sname]}' and '{skill_md.relative_to(skills_dir.parent)}'"
             )
         seen_names[sname] = str(skill_md.relative_to(skills_dir.parent))
-        discovered.append((entry.name, staged_dir, sname, kind))
+        discovered.append((entry.name, sname, sname, kind))
 
 if errors:
     for e in errors:

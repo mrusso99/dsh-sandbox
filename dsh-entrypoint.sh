@@ -168,6 +168,14 @@ fi
 # into $DSH_HOME/profiles (keeps node_modules tamper-proof while letting DSH rewrite cordis.yml).
 DSH_HOME="${DSH_HOME:-${HOME:-/home/node}/.dsh}"
 export DSH_HOME
+
+# Expose image-baked skills at the user-dsh discovery root `<DSH_HOME>/skills` for every
+# profile and for ephemeral-state homes (web presets own their `skill-filesystem` rows).
+if [ ! -e "$DSH_HOME/skills" ] && [ -d /opt/dsh-skills ]; then
+  mkdir -p "$DSH_HOME"
+  ln -sfn /opt/dsh-skills "$DSH_HOME/skills"
+fi
+
 PROFILES_DIR="$DSH_HOME/profiles"
 SEED_DIR="/opt/dsh-profiles-seed"
 

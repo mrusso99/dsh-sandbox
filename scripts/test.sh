@@ -567,9 +567,12 @@ run_ci_tests() {
         ! touch /opt/dsh-profiles-seed/tamper 2>/dev/null
         ! touch /opt/dsh-skills/tamper 2>/dev/null
         test -r /opt/dsh-skills/i-have-adhd/SKILL.md
-        test -r /opt/dsh-skills/asd-ste100-skill/SKILL.md
+        test -r /opt/dsh-skills/asd-ste100/SKILL.md
+        test "$(readlink /home/node/.dsh/skills)" = "/opt/dsh-skills"
+        test -r /home/node/.dsh/skills/asd-ste100/SKILL.md
+        test -r /home/node/.dsh/skills/i-have-adhd/SKILL.md
         test -z "$(find /opt/dsh-skills -name .git -o -name package-lock.json -o -name pnpm-lock.yaml)"
-        python3 /opt/dsh-skills/asd-ste100-skill/scripts/ste-lint.py --selftest >/dev/null
+        python3 /opt/dsh-skills/asd-ste100/scripts/ste-lint.py --selftest >/dev/null
         dsh --version >/dev/null
         rg --version >/dev/null
         fd --version >/dev/null
@@ -669,7 +672,7 @@ JSEOF
           grep -q "id: local-coder" "$f"
           grep -q "id: local-fast" "$f"
           grep -q "contextWindow: 131072" "$f"
-          grep -q "/opt/dsh-skills" "$f"
+          grep -q "id: skill-filesystem" "$f"
         done
         grep -A 25 "^- id: dsh-tui$" /tmp/cfg-tui.yml | grep -q "DSH_TUI_DEFAULT_MODEL"
       '

@@ -58,9 +58,14 @@ RUN --mount=type=cache,id=dsh-corepack-cache,target=/opt/corepack-cache \
 # Supports flat `skills/<name>.md`, root `skills/<name>/SKILL.md`, and nested multi-harness
 # repos (`skills/<repo>/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`), while
 # stripping VCS metadata, tests/evals, and JS lockfiles so Trivy never flags skill dev tooling.
+# Directory bundles are staged under their frontmatter `name` so the on-disk directory name
+# matches the skill name DSH discovers.
 COPY skills/ /tmp/dsh-skills-src/
 RUN set -eu \
     && mkdir -p /opt/dsh-skills \
+    && skill_name() { \
+         node -e 'const fs=require("fs");const t=fs.readFileSync(process.argv[1],"utf8");const m=t.match(/^---\r?\n([\s\S]*?)\r?\n---/);const n=m&&m[1].match(/^name:\s*["\x27]?([^"\x27\r\n]+)["\x27]?\s*$/m);if(n&&/^[a-z0-9][a-z0-9-]*$/.test(n[1].trim()))process.stdout.write(n[1].trim())' "$1"; \
+       } \
     && copy_clean_skill() { \
          src="$1"; dst="/opt/dsh-skills/$2"; \
          rm -rf "$dst"; \
@@ -83,13 +88,15 @@ RUN set -eu \
            esac; \
          elif [ -d "$entry" ]; then \
            if [ -f "$entry/SKILL.md" ]; then \
-             copy_clean_skill "$entry" "$base"; \
+             dst="$(skill_name "$entry/SKILL.md")"; \
+             copy_clean_skill "$entry" "${dst:-$base}"; \
            else \
              found=0; \
              for sub in "$entry"/skills/*/SKILL.md "$entry"/.agents/skills/*/SKILL.md; do \
                [ -f "$sub" ] || continue; \
                sdir="$(dirname "$sub")"; \
-               copy_clean_skill "$sdir" "$(basename "$sdir")"; \
+               dst="$(skill_name "$sub")"; \
+               copy_clean_skill "$sdir" "${dst:-$(basename "$sdir")}"; \
                found=1; \
              done; \
              if [ "$found" -eq 0 ]; then \
@@ -185,7 +192,11 @@ RUN apk upgrade --no-cache \
 COPY --from=builder --chown=root:root /opt/dsh-cli /opt/dsh-cli
 COPY --from=builder --chown=root:root /opt/dsh-profiles-seed /opt/dsh-profiles-seed
 COPY --from=builder --chown=root:root /opt/dsh-skills /opt/dsh-skills
-RUN ln -sf /opt/dsh-cli/node_modules/.bin/dsh /usr/local/bin/dsh
+# DSH scans `<DSH_HOME>/skills` (user-dsh root, rank 400) in every profile, including the
+# web presets that mount their own `skill-filesystem` rows. Expose the root-owned, read-only
+# baked skills there via a symlink (entrypoint re-creates it for --ephemeral-state homes).
+RUN ln -sfn /opt/dsh-skills /home/node/.dsh/skills \
+    && ln -sf /opt/dsh-cli/node_modules/.bin/dsh /usr/local/bin/dsh
 
 # 3. Install immutable hardening overlays and helper launchers (root:root, read-only to UID 1000).
 #    Uses local gitignored `hardened-*.patch.yml` when present, falling back cleanly to the

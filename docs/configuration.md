@@ -218,7 +218,7 @@ dsh-sbx --dry-run --airgapped
 
 ## 5. Image-Baked Skills (`skills/`)
 
-Skills in [skills/](../skills/README.md) are baked read-only into `/opt/dsh-skills` during the image build and loaded across all DSH profiles (including `--ephemeral-state`) via `skill-filesystem`'s `customSkillDirs` in [hardened-base.patch.yml.example](../hardened-base.patch.yml.example):
+Skills in [skills/](../skills/README.md) are baked read-only into `/opt/dsh-skills` during the image build. DSH discovers them through its user-dsh root `<DSH_HOME>/skills` (a symlink to `/opt/dsh-skills`, created in the image and re-created by `dsh-entrypoint.sh` for `--ephemeral-state`), so no `skill-filesystem` `customSkillDirs` config is needed and the web profile's per-preset `skill-filesystem` rows pick them up too:
 
 ```bash
 # Add an upstream skill repo as a commit-SHA-pinned git submodule (tracked by Renovate `git-submodules`):
@@ -231,5 +231,6 @@ Skills in [skills/](../skills/README.md) are baked read-only into `/opt/dsh-skil
 ```
 
 - **Auto-detected layouts:** Flat `skills/<name>.md`, root `skills/<name>/SKILL.md`, and nested multi-harness repos (`skills/<repo>/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`).
+- **Naming:** directory bundles are staged under their frontmatter `name`, which DSH requires to be kebab-case alongside a `description` (invalid skills are skipped silently; `./scripts/skills.sh check` catches this).
 - **Build hygiene:** VCS metadata, tests, evals, and JS lockfiles inside skill repos are stripped during Stage 1 so Trivy never flags a skill's dev tooling, and `/opt/dsh-skills` is owned by `root:root` (`a+rX,a-w`).
-- **Precedence:** Project-level skills in `<workspace>/.dsh/skills` or `<workspace>/.agents/skills` still override `/opt/dsh-skills`.
+- **Precedence:** Project-level skills in `<workspace>/.dsh/skills` or `<workspace>/.agents/skills` still override the user-dsh root.
