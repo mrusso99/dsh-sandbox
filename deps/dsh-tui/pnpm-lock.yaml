@@ -650,9 +650,9 @@ packages:
   highlight.js@10.7.3:
     resolution: {integrity: sha512-tzcUFauisWKNHaRkN4Wjl/ZA07gENAjFl3J/c480dprkGTg5EQstgaNFqBfUqCq54kZRIEcreTsAgF/m2quD7A==}
 
-  highlight.js@11.12.0:
-    resolution: {integrity: sha512-nbfWpyRMcMrPMmDwJB+dhX/eiaPKtc2RB+0QZskqJ3WjRA/FDS0e9hZrx8EC/lbEv8gXy98FcDbNa/dspAaJMg==}
-    engines: {node: '>=12.0.0'}
+  highlight.js@11.13.0:
+    resolution: {integrity: sha512-eyn4tCkC3kKevzvqd8cCxa2q32BRvWj9unB3+4X+2O1JYYuet+bOcKi5eSmnj/T4efffovvinVoYZa0qO/PgQw==}
+    engines: {node: '>=20.0.0'}
 
   indent-string@5.0.0:
     resolution: {integrity: sha512-m6FAo/spmsW2Ab2fU35JTYwtOKa2yAwXSwgjSv1TJzh4Mh7mC3lzAOVLBprb72XsTrgkEIsl7YrFNAiDiRhIGg==}
@@ -677,8 +677,8 @@ packages:
     resolution: {integrity: sha512-EMLJS934qwt2MLO/a5o+T/89HGbuXZPwmCpHIhHO+DVrm+y5tHlEHgpZzlC2o4yW/rFPHRFO9xSMafzqH4wH5A==}
     engines: {node: '>=18'}
 
-  marked@18.4.1:
-    resolution: {integrity: sha512-t0LCLuEv9HH38OZDnLhwUQZ/bwCeg0tK8eY3ssZHKEtiYW0nS5CKWqwETSt/pP6OC46Zwa26S1m5bwbjKTJgPA==}
+  marked@18.4.2:
+    resolution: {integrity: sha512-EHujIgGWudiac7qfNcbxZNaxyQej0dGsZhcxGzbnO4HeqaAntrvOnVE5RGrDRMMLjnmooblSINei/xD05Ma0wQ==}
     engines: {node: '>= 20'}
     hasBin: true
 
@@ -804,8 +804,8 @@ packages:
     resolution: {integrity: sha512-YVGIj2kamLSTxw6NsZjoBxfSwsn0ycdesmc4p+Q21c5zPuZ1pl+NfxVdxPtdHvmNVOQ6XSYG4AUtyt/Fi7D16Q==}
     engines: {node: '>=10'}
 
-  ws@8.23.2:
-    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
+  ws@8.23.3:
+    resolution: {integrity: sha512-ezVYJPCegmCKBHT601xMRCmEkPIfkpOPwDjbAtrqG2JTYl5BlJgC5EUDoHRCq81oSMoqA0Tr0S4pns1xtL+PSg==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -857,10 +857,10 @@ snapshots:
       emoji-regex: 11.0.0
       figures: 6.1.0
       get-east-asian-width: 1.7.0
-      highlight.js: 11.12.0
+      highlight.js: 11.13.0
       indent-string: 5.0.0
       lovely-mermaid: 0.3.3
-      marked: 18.4.1
+      marked: 18.4.2
       react: 19.3.1
       react-reconciler: 0.34.0(react@19.3.1)
       semver: 7.8.6
@@ -872,7 +872,7 @@ snapshots:
       type-fest: 5.10.0
       usehooks-ts: 3.1.1(react@19.3.1)
       wrap-ansi: 10.0.2
-      ws: 8.23.2
+      ws: 8.23.3
       yaml: 2.9.1
     optionalDependencies:
       sharp: 0.35.5
@@ -1086,7 +1086,7 @@ snapshots:
 
   highlight.js@10.7.3: {}
 
-  highlight.js@11.12.0: {}
+  highlight.js@11.13.0: {}
 
   indent-string@5.0.0: {}
 
@@ -1102,7 +1102,7 @@ snapshots:
 
   lovely-mermaid@0.3.3: {}
 
-  marked@18.4.1: {}
+  marked@18.4.2: {}
 
   mz@2.7.0:
     dependencies:
@@ -1239,7 +1239,7 @@ snapshots:
       string-width: 4.2.3
       strip-ansi: 6.0.1
 
-  ws@8.23.2: {}
+  ws@8.23.3: {}
 
   y18n@5.0.8: {}
 
