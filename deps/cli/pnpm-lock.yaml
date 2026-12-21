@@ -182,7 +182,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@modelcontextprotocol/client': 2.5.0
+  '@modelcontextprotocol/client': 2.6.0
   '@modelcontextprotocol/core': 2.6.0
   '@modelcontextprotocol/server': 2.5.0
   tar: 8.1.8
@@ -3779,8 +3779,8 @@ packages:
   '@mixmark-io/domino@2.3.0':
     resolution: {integrity: sha512-O6F8Yv5+hw4yegCsSNg52Jc7r3JSL1S5ZnO6uY5AHtEMz0ujWQOwpT43l0TAzW/HoK3HokTsZD32fPqnDl0l7w==}
 
-  '@modelcontextprotocol/client@2.5.0':
-    resolution: {integrity: sha512-timRBD/kfCcYsLoo8IVonaNJmMx5HHBe74gpdCqShZwykkW9XyhUXbvO6M6Fq1KYrs3bOnJ8VKw36hji8lSscQ==}
+  '@modelcontextprotocol/client@2.6.0':
+    resolution: {integrity: sha512-I7lOxh0EitQQ8NkzuA7uQ5iF2adnJerxi0TVoLm5ARl7SnlrzpxeO6oH5QjedITWgndGT/j1gJJeUDLbqPOY3A==}
     engines: {node: '>=20'}
 
   '@modelcontextprotocol/core@2.6.0':
@@ -7270,7 +7270,7 @@ snapshots:
       '@deepseek-ai/dsh-tools': 0.3.0-rc.4(a38c08e13890cf2a7acab6e22d54e762)
       '@deepseek-ai/dsh-util-values': 0.3.0-rc.4(@deepseek-ai/cordis@4.2.1)
       '@deepseek-ai/schemastery': 3.20.1
-      '@modelcontextprotocol/client': 2.5.0
+      '@modelcontextprotocol/client': 2.6.0
       '@modelcontextprotocol/core': 2.6.0
       zod: 4.6.6
     optionalDependencies:
@@ -9909,7 +9909,7 @@ snapshots:
 
   '@mixmark-io/domino@2.3.0': {}
 
-  '@modelcontextprotocol/client@2.5.0':
+  '@modelcontextprotocol/client@2.6.0':
     dependencies:
       '@modelcontextprotocol/core': 2.6.0
       '@opentelemetry/api': 1.9.1
