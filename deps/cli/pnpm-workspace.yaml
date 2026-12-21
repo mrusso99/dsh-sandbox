@@ -5,7 +5,7 @@ nodeLinker: hoisted
 autoInstallPeers: true
 overrides:
   '@modelcontextprotocol/client': 2.5.0
-  '@modelcontextprotocol/core': 2.5.0
+  '@modelcontextprotocol/core': 2.6.0
   '@modelcontextprotocol/server': 2.5.0
   tar: 8.1.8
   undici: 8.14.1
