@@ -184,7 +184,7 @@ settings:
 overrides:
   '@modelcontextprotocol/client': 2.6.0
   '@modelcontextprotocol/core': 2.6.0
-  '@modelcontextprotocol/server': 2.5.0
+  '@modelcontextprotocol/server': 2.6.0
   tar: 8.1.8
   undici: 8.14.1
 
@@ -3787,8 +3787,8 @@ packages:
     resolution: {integrity: sha512-FQ6rdYfD52Nn+wQCUYi+QpHNvFfiBobEcWyUYsWCo4gbmwHoaDwaTTjRQccRW7d4MtfQgdG1JlNlkGh5OzR5bA==}
     engines: {node: '>=20'}
 
-  '@modelcontextprotocol/server@2.5.0':
-    resolution: {integrity: sha512-+dFfxiExDbgLF9rvHgEHbgXUwtl2aGjHNcnPZpnlakm8CSqGj6a47tOJhHAvyk2dwiwZurvtszEtmfrfn3iI5g==}
+  '@modelcontextprotocol/server@2.6.0':
+    resolution: {integrity: sha512-pNAHpwuJ7EhB70XxG3EQOiRSe7/LMA70OaHzK38xnoUaSl/tVxTlqE2OR3fHDcwJsPyS6wNqLMlT4pvWiG7iFg==}
     engines: {node: '>=20'}
 
   '@opentelemetry/api-logs@0.222.0':
@@ -6299,7 +6299,7 @@ snapshots:
       '@deepseek-ai/dsh-user-questions': 0.3.0-rc.4(fd665b6e780dc3ed4b2a8f1591f63b2a)
       '@deepseek-ai/dsh-working-directory': 0.3.0-rc.4(8a066ff39d96fbf9b1a03f19c94adb5b)
       '@deepseek-ai/schemastery': 3.20.1
-      '@modelcontextprotocol/server': 2.5.0
+      '@modelcontextprotocol/server': 2.6.0
       commander: 15.1.0
     optionalDependencies:
       '@deepseek-ai/dsh-cua-macos': 0.3.0-rc.4(1b56047a6e5f6b58b98942a82479b17d)
@@ -9928,7 +9928,7 @@ snapshots:
     dependencies:
       zod: 4.6.6
 
-  '@modelcontextprotocol/server@2.5.0':
+  '@modelcontextprotocol/server@2.6.0':
     dependencies:
       '@modelcontextprotocol/core': 2.6.0
       '@opentelemetry/api': 1.9.1
