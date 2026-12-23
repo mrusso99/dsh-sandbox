@@ -67,11 +67,15 @@ When auditing an untrusted third-party repository:
 
 ## 3. Containers & Kubernetes Inside the MicroVM
 
-### VM-Local Rootless Podman & Docker Compatibility (`--containers`)
-Runs rootless Podman (`crun` + `pasta` + `fuse-overlayfs`) with `podman-docker` (`/usr/bin/docker` shim, silenced via `/etc/containers/nodocker`), `podman-compose`, and an auto-started Docker-compatible API socket (`$DOCKER_HOST` at `/tmp/run-1000/podman/podman.sock`) on an ephemeral `20G` disk (`4 vCPU`, `4G RAM`; override via `--cpus`/`--memory`/`--disk`). `dsh-entrypoint.sh` sets `mount --make-rshared /` and `chmod 0666 /dev/fuse /dev/net/tun` at boot, then permanently drops to UID `1000:1000` (zero `doas`/`sudo` in the image):
+### VM-Local Docker Daemon & Rootless Podman (`--containers`)
+Runs a real in-VM Docker daemon (`docker-engine` + `docker-cli` + `buildx` + `compose`) with its data root on a private ext4 disk (`--mount-owned /var/lib/docker:kind=disk,size=20G`, per the microsandbox docker-in-sandbox guide), plus rootless Podman (`crun` + `pasta` + `fuse-overlayfs`), `podman-compose`, and Podman's API socket (`/tmp/run-1000/podman/podman.sock`). `dsh-entrypoint.sh` runs one-time boot setup (`mount --make-rshared /`, `chmod 0666 /dev/fuse /dev/net/tun`), starts `dockerd` as guest root, exposes `/var/run/docker.sock` (`$DOCKER_HOST`), then permanently drops the agent to UID `1000:1000` (zero `doas`/`sudo` in the image). `--security default` is required (the `restricted` profile is incompatible with Docker-in-Docker); the agent can therefore control the in-VM Docker daemon, but the KVM microVM remains the host boundary. Defaults: `4 vCPU`, `4G RAM`, `20G` root disk (`--cpus`/`--memory`/`--disk` override). Requires an `msb` with flat-root (`--materialize`) or `--mount-owned` support (`0.8.5+`); older versions fail closed instead of running Docker on a nested OverlayFS:
 
 ```bash
 dsh-sbx --containers
+
+# From inside the sandbox:
+docker info && docker run --rm alpine echo hello
+podman info
 
 # With optional host pull-through OCI registry mirror (`services/docker-compose.yml --profile registry`):
 dsh-sbx --containers --registry-mirror
@@ -79,6 +83,19 @@ dsh-sbx --containers --registry-mirror
 # Air-gapped container runs against pre-cached images in the host pull-through mirror:
 dsh-sbx --airgapped --containers --registry-mirror
 ```
+
+`--containers` is required for Docker/kind workflows; the default sandbox is `security: restricted` with no Docker daemon (`CapEff=0`, `NoNewPrivs=1`, no `/var/run/docker.sock`). A single-node kind cluster works inside `--containers` (give it more RAM for a full application stack):
+
+```bash
+dsh-sbx --containers --memory 8G --disk 40G
+# Inside the sandbox:
+curl -fsSL -o /tmp/kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-arm64
+chmod +x /tmp/kind
+/tmp/kind create cluster
+kubectl get nodes
+```
+
+Do not mount the host Docker socket; the in-VM `dockerd` is the sandbox boundary.
 
 ### Selective Real-Cluster `kubectl` Passthrough (Opt-In)
 **Never** mount host `~/.kube/config` wholesale.

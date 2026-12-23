@@ -1,0 +1,29 @@
+# Host-mounted DSH overlay for MCP servers other than the built-in SearXNG MCP.
+#
+# Tracked template. Copy to `mcp.patch.yml` (gitignored) to customize locally; if absent,
+# `dsh-sbx` mounts this `.example` read-only at `/etc/dsh/mcp.patch.yml` and applies it
+# after the hardened/profile overlays and `models.patch.yml`. No image rebuild is needed.
+#
+# SearXNG's MCP row stays in hardened-base.patch.yml (it follows `dsh-sbx --searxng`).
+# Add other MCP servers here as `- insert:` rows using `@deepseek-ai/dsh-mcp-client`; give
+# each a unique `id` and `serverName`. Keep secrets out of this file: reference env vars
+# or use `dsh-sbx --secret` placeholders.
+
+# Official GitHub Read-Only MCP (`dsh-sbx --github-mcp-ro`):
+# Connects to GitHub's hosted `/mcp/readonly` endpoint with `X-MCP-Readonly: true`.
+# `$MCP_GITHUB_TOKEN` inside the VM is ONLY an `$MSB_MCP_GITHUB_TOKEN` placeholder;
+# microsandbox injects the real read-only Fine-Grained PAT strictly on api.githubcopilot.com.
+# Dormant unless `MCP_GITHUB_URL` is set (`dsh-sbx --github-mcp-ro`).
+- insert:
+    - id: mcp-github
+      name: '@deepseek-ai/dsh-mcp-client'
+      disabled: !!js "!process.env.MCP_GITHUB_URL"
+      config:
+        transport: streamable-http
+        serverName: github
+        url: !!js process.env.MCP_GITHUB_URL || 'https://api.githubcopilot.com/mcp/readonly'
+        headers: !!js "process.env.MCP_GITHUB_TOKEN ? { Authorization: 'Bearer ' + process.env.MCP_GITHUB_TOKEN, 'X-MCP-Readonly': 'true' } : { 'X-MCP-Readonly': 'true' }"
+        toolCallTimeoutMs: 60000
+        closeTimeoutMs: 5000
+        expandTemplates: false
+        failOnStartupError: false

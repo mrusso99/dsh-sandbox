@@ -15,7 +15,7 @@ ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 SKILLS_DIR="${ROOT_DIR}/skills"
 
 usage() {
-  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
   exit 0
 }
 

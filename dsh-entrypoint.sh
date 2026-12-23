@@ -1,10 +1,37 @@
 #!/bin/sh
 set -eu
 
-# When started as guest UID 0 (e.g. `--containers` mode for rootless Podman, or accidental `--user 0`):
+# Start the in-VM Docker daemon as guest root (`--containers` mode). The agent is later
+# permanently dropped to UID 1000 and reaches the daemon over /var/run/docker.sock.
+start_dockerd() {
+  if ! command -v dockerd >/dev/null 2>&1; then
+    echo "[dsh-sandbox] warning: dockerd not found; Docker daemon disabled" >&2
+    return 0
+  fi
+  dockerd >/tmp/dockerd.log 2>&1 &
+  DOCKERD_PID=$!
+  DOCKERD_TRIES=0
+  while ! docker -H unix:///var/run/docker.sock info >/dev/null 2>&1; do
+    if ! kill -0 "$DOCKERD_PID" 2>/dev/null; then
+      break
+    fi
+    DOCKERD_TRIES=$((DOCKERD_TRIES + 1))
+    [ "$DOCKERD_TRIES" -ge 60 ] && break
+    sleep 1
+  done
+  # Allow the UID-1000 agent to talk to dockerd (isolated VM: no other untrusted users).
+  [ -S /var/run/docker.sock ] && chmod 0666 /var/run/docker.sock
+  if ! docker -H unix:///var/run/docker.sock info >/dev/null 2>&1; then
+    echo "[dsh-sandbox] warning: dockerd did not become ready (see /tmp/dockerd.log)" >&2
+    tail -n 20 /tmp/dockerd.log >&2 2>/dev/null || true
+  fi
+}
+
+# When started as guest UID 0 (e.g. `--containers` mode for Docker + rootless Podman, or accidental `--user 0`):
 #   1. Apply rshared propagation and enable UID-1000 access to /dev/fuse and /dev/net/tun
 #      for rootless Podman (`fuse-overlayfs` + `pasta`).
-#   2. Permanently drop to unprivileged UID 1000:1000 via `su-exec` unless `DSH_ALLOW_ROOT=1`.
+#   2. Start the in-VM Docker daemon when requested (`DSH_DOCKERD=1`).
+#   3. Permanently drop to unprivileged UID 1000:1000 via `su-exec` unless `DSH_ALLOW_ROOT=1`.
 if [ "$(id -u)" -eq 0 ]; then
   if [ "${DSH_MOUNT_RSHARED:-0}" = "1" ]; then
     if ! mount --make-rshared /; then
@@ -18,8 +45,20 @@ if [ "$(id -u)" -eq 0 ]; then
     export XDG_RUNTIME_DIR="/tmp/run-1000"
     export DSH_CONTAINERS_READY=1
   fi
+  if [ "${DSH_DOCKERD:-0}" = "1" ]; then
+    if [ -n "${DSH_REGISTRY_MIRROR:-}" ]; then
+      mkdir -p /etc/docker
+      cat > /etc/docker/daemon.json <<DOCKEREOF
+{
+  "registry-mirrors": ["http://${DSH_REGISTRY_MIRROR}"],
+  "insecure-registries": ["${DSH_REGISTRY_MIRROR}"]
+}
+DOCKEREOF
+    fi
+    start_dockerd
+  fi
   if [ "${DSH_ALLOW_ROOT:-0}" != "1" ]; then
-    unset DSH_MOUNT_RSHARED
+    unset DSH_MOUNT_RSHARED DSH_DOCKERD
     export HOME="${DSH_GUEST_HOME:-/home/node}"
     export USER="node"
     export LOGNAME="node"
@@ -59,9 +98,9 @@ REGEOF
   export CONTAINERS_REGISTRIES_CONF="$MIRROR_CONF"
 fi
 
-# Start rootless Podman's Docker-compatible API socket in `--containers` mode so
-# `docker compose`, Testcontainers, and Docker SDKs work via `$DOCKER_HOST` while
-# keeping `podman` / `docker` CLI running locally (do NOT set `CONTAINER_HOST`).
+# In `--containers` mode, start rootless Podman's API socket (kept available for Podman
+# SDK users) and point `docker` CLI / compose / Testcontainers / Docker SDKs at the in-VM
+# Docker daemon started by the root boot phase (`/var/run/docker.sock`).
 if [ "${DSH_CONTAINERS_READY:-0}" = "1" ]; then
   unset DSH_CONTAINERS_READY CONTAINER_HOST
   PODMAN_RUN_DIR="${XDG_RUNTIME_DIR:-/tmp/run-1000}/podman"
@@ -75,7 +114,7 @@ if [ "${DSH_CONTAINERS_READY:-0}" = "1" ]; then
       sleep 0.05 2>/dev/null || sleep 1
     done
   fi
-  export DOCKER_HOST="unix://${PODMAN_SOCK}"
+  export DOCKER_HOST="unix:///var/run/docker.sock"
 fi
 
 # Append a Git config entry purely via GIT_CONFIG_* env vars (never touches /workspace/.git/config).
@@ -86,8 +125,8 @@ add_git_cfg() {
     ''|*[!0-9]*) _idx=0 ;;
     *) _idx="${GIT_CONFIG_COUNT:-0}" ;;
   esac
-  eval "export GIT_CONFIG_KEY_${_idx}=\"\$_k\""
-  eval "export GIT_CONFIG_VALUE_${_idx}=\"\$_v\""
+  export "GIT_CONFIG_KEY_${_idx}=$_k"
+  export "GIT_CONFIG_VALUE_${_idx}=$_v"
   export GIT_CONFIG_COUNT=$((_idx + 1))
 }
 
@@ -209,6 +248,77 @@ if [ -e "$PROFILES_DIR/node_modules" ] && [ ! -L "$PROFILES_DIR/node_modules" ];
 fi
 ln -sfn /opt/dsh-cli/node_modules "$PROFILES_DIR/node_modules"
 
+# Enable official DSH web bundles in the web profile: the Linear connector (package
+# pinned by deps/cli) plus the shipped optional Connectors tab and Change requests &
+# worktrees bundles. The web profile manifest is writable state, so merge entries
+# idempotently instead of seeding a read-only profile. The Linear bundle's patch inserts
+# the `linear` row and needs dsh-web-app's mcpManager.
+LINEAR_VERSION="$(node -p "require('/opt/dsh-cli/node_modules/@deepseek-ai/dsh-linear/package.json').version" 2>/dev/null || true)"
+node - "$PROFILES_DIR/web/package.json" "$LINEAR_VERSION" <<'NODE'
+const fs = require('node:fs')
+const path = require('node:path')
+const [manifestPath, linearVersion] = process.argv.slice(2)
+const linear = '@deepseek-ai/dsh-linear'
+const shippedWebBundles = [
+  '@deepseek-ai/dsh-client-ui-connectors',
+  '@deepseek-ai/dsh-experimental-forge-bundle',
+].filter(name => fs.existsSync(`/opt/dsh-cli/node_modules/${name}/package.json`))
+let manifest
+let changed = false
+if (fs.existsSync(manifestPath)) {
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  } catch {
+    console.error(`[dsh-sandbox] warning: cannot parse ${manifestPath}; web bundles not enabled`)
+    process.exit(0)
+  }
+  if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    console.error(`[dsh-sandbox] warning: ${manifestPath} is not a JSON object; web bundles not enabled`)
+    process.exit(0)
+  }
+} else {
+  manifest = {
+    name: 'dsh-profile-web',
+    private: true,
+    dependencies: {},
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
+  }
+  changed = true
+}
+const dependencies = manifest.dependencies ?? {}
+if (linearVersion !== '' && dependencies[linear] === undefined) {
+  dependencies[linear] = linearVersion
+  changed = true
+}
+manifest.dependencies = dependencies
+const dsh = manifest.dsh ?? {}
+const profile = dsh.profile ?? {}
+const bundles = Array.isArray(profile.bundles)
+  ? profile.bundles
+  : ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']
+if (linearVersion !== '' && !bundles.includes(linear)) {
+  bundles.push(linear)
+  changed = true
+}
+for (const name of shippedWebBundles) {
+  if (!bundles.includes(name)) {
+    bundles.push(name)
+    changed = true
+  }
+}
+profile.bundles = bundles
+dsh.profile = profile
+manifest.dsh = dsh
+if (changed) {
+  try {
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true })
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, undefined, 2) + '\n', { mode: 0o644 })
+  } catch (error) {
+    console.error(`[dsh-sandbox] warning: cannot update ${manifestPath}: ${error.message}`)
+  }
+}
+NODE
+
 # Extract default provider/model from host-mounted /etc/dsh/models.patch.yml (`agent-default-model`)
 # so editing defaults in models.patch.yml also applies to `tui` mode with zero image rebuilds.
 extract_model_default() {
@@ -259,32 +369,25 @@ detect_web_host() {
   node -e "const os=require('os'),ifs=os.networkInterfaces(),rank=k=>k==='eth0'?0:/^(eth|en)/.test(k)?1:2,order=Object.keys(ifs).sort((a,b)=>rank(a)-rank(b));for(const k of order)for(const a of ifs[k]||[])if(a.family==='IPv4'&&!a.internal){console.log(a.address);process.exit(0)}console.log('127.0.0.1')"
 }
 
-# Layer base hardening patch + optional profile patch + optional host-mounted read-only models.patch.yml
+# Layer base hardening patch + optional profile patch + optional host-mounted read-only
+# models.patch.yml and mcp.patch.yml overlays.
 run_dsh() {
   PROFILE="$1"
   PROFILE_PATCH="$2"
   shift 2
-  if [ -n "$PROFILE_PATCH" ] && [ -r /etc/dsh/models.patch.yml ]; then
-    exec dsh --profile "$PROFILE" \
-      --patch /etc/dsh/hardened-base.patch.yml \
-      --patch "$PROFILE_PATCH" \
-      --patch /etc/dsh/models.patch.yml \
-      "$@"
-  elif [ -n "$PROFILE_PATCH" ]; then
-    exec dsh --profile "$PROFILE" \
-      --patch /etc/dsh/hardened-base.patch.yml \
-      --patch "$PROFILE_PATCH" \
-      "$@"
-  elif [ -r /etc/dsh/models.patch.yml ]; then
-    exec dsh --profile "$PROFILE" \
-      --patch /etc/dsh/hardened-base.patch.yml \
-      --patch /etc/dsh/models.patch.yml \
-      "$@"
-  else
-    exec dsh --profile "$PROFILE" \
-      --patch /etc/dsh/hardened-base.patch.yml \
-      "$@"
+  PATCH_ARGS="--patch /etc/dsh/hardened-base.patch.yml"
+  if [ -n "$PROFILE_PATCH" ]; then
+    PATCH_ARGS="$PATCH_ARGS --patch $PROFILE_PATCH"
   fi
+  if [ -r /etc/dsh/models.patch.yml ]; then
+    PATCH_ARGS="$PATCH_ARGS --patch /etc/dsh/models.patch.yml"
+  fi
+  if [ -r /etc/dsh/mcp.patch.yml ]; then
+    PATCH_ARGS="$PATCH_ARGS --patch /etc/dsh/mcp.patch.yml"
+  fi
+  # Only fixed internal /etc/dsh paths are split here.
+  # shellcheck disable=SC2086
+  exec dsh --profile "$PROFILE" $PATCH_ARGS "$@"
 }
 
 MODE="${1:-tui}"
@@ -316,13 +419,33 @@ case "$MODE" in
       esac
     done
     WEB_PORT="${DSH_WEB_PORT:-3080}"
-    # DSH rejects wildcard `--host 0.0.0.0`. Pick the guest's concrete non-loopback IPv4
-    # (preferring eth0 so host `-p 127.0.0.1:PORT:PORT` reaches the listener), falling back to 127.0.0.1.
-    WEB_HOST="${DSH_WEB_HOST:-$(detect_web_host)}"
+    # DSH rejects wildcard `--host 0.0.0.0` and derives OAuth callback URLs from its
+    # bind origin. OAuth servers reject plain-HTTP redirect URIs on non-loopback hosts
+    # (e.g. Linear's DCR returns invalid_redirect_uri), so bind DSH to loopback and put a
+    # TCP ingress proxy on the guest's eth0 IPv4 where the host's `-p ...:PORT:PORT`
+    # forward lands. The browser still sees http://127.0.0.1:<port>/ for both the app and
+    # the OAuth callback.
+    WEB_INGRESS_HOST="${DSH_WEB_HOST:-$(detect_web_host)}"
+    WEB_BIND_HOST="$WEB_INGRESS_HOST"
+    if [ "$WEB_INGRESS_HOST" != "127.0.0.1" ] && [ "$WEB_INGRESS_HOST" != "::1" ]; then
+      if command -v socat >/dev/null 2>&1; then
+        socat "TCP-LISTEN:${WEB_PORT},bind=${WEB_INGRESS_HOST},reuseaddr,fork" "TCP:127.0.0.1:${WEB_PORT}" \
+          >/tmp/dsh-web-ingress.log 2>&1 &
+        WEB_PROXY_PID=$!
+        sleep 0.2
+        if kill -0 "$WEB_PROXY_PID" 2>/dev/null; then
+          WEB_BIND_HOST="127.0.0.1"
+        else
+          echo "[dsh-sandbox] warning: web ingress proxy failed; binding DSH directly to ${WEB_INGRESS_HOST}" >&2
+        fi
+      else
+        echo "[dsh-sandbox] warning: socat not found; binding DSH directly to ${WEB_INGRESS_HOST}" >&2
+      fi
+    fi
     run_dsh web \
       /etc/dsh/hardened-web.patch.yml \
       --no-open \
-      --host "$WEB_HOST" \
+      --host "$WEB_BIND_HOST" \
       --port "$WEB_PORT" \
       --public-url "http://127.0.0.1:${WEB_PORT}/" \
       --trusted-host "127.0.0.1:${WEB_PORT}" \

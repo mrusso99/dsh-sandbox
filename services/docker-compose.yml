@@ -124,7 +124,6 @@ services:
       - registry-mirror-data:/var/lib/registry
     environment:
       - REGISTRY_PROXY_REMOTEURL=${REGISTRY_PROXY_REMOTEURL:-https://registry-1.docker.io}
-      - REGISTRY_STORAGE_DELETE_ENABLED=true
       - REGISTRY_LOG_LEVEL=warn
     cap_drop:
       - ALL

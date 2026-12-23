@@ -5,15 +5,16 @@
 #   - Hardware KVM microVM (Alpine + Node 24 + DSH + rg/fd/bat/jq/podman/kubectl)
 #   - security=restricted, user=1000:1000, 2 vCPU, 2G RAM
 #   - Local OpenAI-compatible LLM on host:tcp:8000 (configured via read-only models.patch.yml)
-#   - Default egress allowlist loaded from egress-allowlist.txt (blocks all non-authorized websites & DNS)
+#   - Default egress allowlist loaded from egress-allowlist.txt (local override) or
+#     egress-allowlist.txt.example (blocks all non-authorized websites & DNS)
 #   - NO Kubernetes access, NO root/Podman escalation unless opted in
 #
 # Flags (must come BEFORE DSH mode `tui|web|headless|acp` or `--`; supports `--flag val` and `--flag=val`):
 #   --airgapped, --offline    Strict air-gap: disable default allowlist AND SearXNG (local LLM :8000 only)
-#   --docs-only               Use read-only docs allowlist (egress-docs.txt; excludes UGC/git/package hosts)
+#   --docs-only               Use read-only docs allowlist (egress-docs.txt, else .example; excludes UGC/git/package hosts)
 #   --no-searxng              Do not expose SearXNG or its MCP server to the sandbox
 #                             ($SEARXNG_URL on host:tcp:8889, MCP_SEARXNG_URL on host:tcp:8890)
-#   --no-allowlist            Skip default egress-allowlist.txt (can still add explicit --allow / --allow-file)
+#   --no-allowlist            Skip default egress allowlist (local egress-allowlist.txt or .example; can still add --allow / --allow-file)
 #   --ro, --readonly-workspace Mount caller's directory read-only at /workspace (for review/audit sessions)
 #   --copy-workspace          Snapshot caller's directory into the ephemeral guest disk (host stays untouched)
 #   --worktree                Run inside an isolated detached git worktree (auto-audits & preserves if dirty)
@@ -22,11 +23,13 @@
 #   --state <name>            Use a dedicated per-project named state volume (`dsh-state-<name>`)
 #   --cpus <N>                Override microVM vCPU count (default: 2, or 4 with --containers)
 #   --memory <SIZE>           Override microVM RAM (e.g. 4G, 8G; default: 2G, or 4G with --containers)
-#   --disk <SIZE>             Override ephemeral guest root disk size (e.g. 20G, 40G; default: 20G)
+#   --disk <SIZE>             Override ephemeral guest root disk size (e.g. 20G, 40G; default: 20G;
+#                             also sizes the --containers Docker data disk)
 #   --resume, -r <id>         Resume a previous dsh-tui session (also honors host DSH_TUI_RESUME_SESSION)
 #   --model <id>              Override default LLM model for this session (e.g. local-fast)
 #   --provider <name>         Override default LLM provider route (default: from models.patch.yml)
 #   --models-file <path>      Custom host models.patch.yml mounted :ro (default: ./models.patch.yml)
+#   --mcp-file <path>         Custom host mcp.patch.yml mounted :ro (default: ./mcp.patch.yml or .example)
 #   --secret <SPEC>           Safe host-side API key proxy: ENV[:OPTS]@HOST[,HOST...] (guest only sees placeholder!)
 #   --secret-action <act>     Action on secret exfil attempt: block | block-and-log | block-and-terminate (default)
 #   --github-ro               Proxy host GH_TOKEN (or GITHUB_TOKEN) read-only to gh CLI & git HTTPS via --secret
@@ -44,7 +47,7 @@
 #   --allow <endpoint>        Allow an extra egress domain/IP (repeatable; bare domains default to :tcp:443)
 #   --allow-file <path>       Load extra authorized egress endpoints from a file (one per line, `#` comments allowed)
 #   --no-tls-intercept        Use DNS/IP filtering (--net-strict false) instead of TLS SNI/Host inspection
-#   --containers              Enable VM-local rootless Podman + Docker CLI/socket on a 20G disk (4 vCPU, 4G RAM)
+#   --containers              Enable VM-local Docker daemon + rootless Podman on a 20G disk (4 vCPU, 4G RAM)
 #   --registry-mirror         Use host pull-through OCI registry cache (services/docker-compose.yml, :5000)
 #   --allow-registries        Explicitly add major OCI registry endpoints (strict TLS intercept; deduplicated)
 #   --k8s-context <ctx>       SELECTIVELY pass ONLY ONE minified kubectl context (mounted :ro, scoped single-port egress)
@@ -62,8 +65,22 @@ SANDBOXFILE="${DSH_SANDBOXFILE:-$ROOT_DIR/Sandboxfile}"
 
 USE_DEFAULT_ALLOWLIST=1
 USE_DOCS_ONLY=0
-DEFAULT_ALLOWLIST="${DSH_ALLOWLIST_FILE:-$ROOT_DIR/egress-allowlist.txt}"
-DOCS_ALLOWLIST="${DSH_DOCS_ALLOWLIST_FILE:-$ROOT_DIR/egress-docs.txt}"
+DEFAULT_ALLOWLIST="${DSH_ALLOWLIST_FILE:-}"
+if [ -z "$DEFAULT_ALLOWLIST" ]; then
+  if [ -r "$ROOT_DIR/egress-allowlist.txt" ]; then
+    DEFAULT_ALLOWLIST="$ROOT_DIR/egress-allowlist.txt"
+  else
+    DEFAULT_ALLOWLIST="$ROOT_DIR/egress-allowlist.txt.example"
+  fi
+fi
+DOCS_ALLOWLIST="${DSH_DOCS_ALLOWLIST_FILE:-}"
+if [ -z "$DOCS_ALLOWLIST" ]; then
+  if [ -r "$ROOT_DIR/egress-docs.txt" ]; then
+    DOCS_ALLOWLIST="$ROOT_DIR/egress-docs.txt"
+  else
+    DOCS_ALLOWLIST="$ROOT_DIR/egress-docs.txt.example"
+  fi
+fi
 # Local SearXNG companion service (services/docker-compose.yml) is exposed by default.
 ENABLE_SEARXNG=1
 SEARXNG_PORT="${SEARXNG_PORT:-8889}"
@@ -101,12 +118,23 @@ SECRET_ACTION="block-and-terminate"
 LLM_MODEL_OVERRIDE=""
 LLM_PROVIDER_OVERRIDE=""
 RESUME_SESSION="${DSH_TUI_RESUME_SESSION:-}"
+MODELS_FILE_EXPLICIT=0
 if [ -n "${DSH_MODELS_FILE:-}" ]; then
   MODELS_FILE="$DSH_MODELS_FILE"
+  MODELS_FILE_EXPLICIT=1
 elif [ -r "$ROOT_DIR/models.patch.yml" ]; then
   MODELS_FILE="$ROOT_DIR/models.patch.yml"
 else
   MODELS_FILE="$ROOT_DIR/models.patch.yml.example"
+fi
+MCP_FILE_EXPLICIT=0
+if [ -n "${DSH_MCP_FILE:-}" ]; then
+  MCP_FILE="$DSH_MCP_FILE"
+  MCP_FILE_EXPLICIT=1
+elif [ -r "$ROOT_DIR/mcp.patch.yml" ]; then
+  MCP_FILE="$ROOT_DIR/mcp.patch.yml"
+else
+  MCP_FILE="$ROOT_DIR/mcp.patch.yml.example"
 fi
 K8S_CONTEXT=""
 K8S_KUBECONFIG=""
@@ -118,8 +146,18 @@ ROOT_DISK="${DSH_ROOT_DISK:-20G}"
 FLAT_DISK_SIZE="${DSH_FLAT_DISK_SIZE:-${ROOT_DISK}}"
 
 usage() {
-  sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
   exit 0
+}
+
+# Resolve a temp base once so macOS `/tmp -> /private/tmp` symlinks are not passed to msb mounts.
+temp_base_dir() {
+  local base="${XDG_RUNTIME_DIR:-/tmp}"
+  if [ -d "$base" ]; then
+    (cd "$base" 2>/dev/null && pwd -P) || printf '%s\n' "$base"
+  else
+    printf '%s\n' "$base"
+  fi
 }
 
 validate_port() {
@@ -210,8 +248,13 @@ while [ "$#" -gt 0 ]; do
       if [ "$has_eq" -eq 1 ]; then LLM_PROVIDER_OVERRIDE="$val"; shift
       else [ "$#" -ge 2 ] || { echo "dsh-sbx: --provider requires a provider route name" >&2; exit 2; }; LLM_PROVIDER_OVERRIDE="$2"; shift 2; fi ;;
     --models-file)
+      MODELS_FILE_EXPLICIT=1
       if [ "$has_eq" -eq 1 ]; then MODELS_FILE="$val"; shift
       else [ "$#" -ge 2 ] || { echo "dsh-sbx: --models-file requires a file path" >&2; exit 2; }; MODELS_FILE="$2"; shift 2; fi ;;
+    --mcp-file)
+      MCP_FILE_EXPLICIT=1
+      if [ "$has_eq" -eq 1 ]; then MCP_FILE="$val"; shift
+      else [ "$#" -ge 2 ] || { echo "dsh-sbx: --mcp-file requires a file path" >&2; exit 2; }; MCP_FILE="$2"; shift 2; fi ;;
     --secret)
       if [ "$has_eq" -eq 1 ]; then SECRET_SPECS+=("$val"); shift
       else [ "$#" -ge 2 ] || { echo "dsh-sbx: --secret requires ENV[:OPTS]@HOST[,HOST...]" >&2; exit 2; }; SECRET_SPECS+=("$2"); shift 2; fi ;;
@@ -329,6 +372,14 @@ if [ -n "$DISK_OVERRIDE" ]; then
   ROOT_DISK="$DISK_OVERRIDE"
   FLAT_DISK_SIZE="$DISK_OVERRIDE"
 fi
+if [ "$MODELS_FILE_EXPLICIT" -eq 1 ] && { [ -z "$MODELS_FILE" ] || [ ! -r "$MODELS_FILE" ]; }; then
+  echo "dsh-sbx: models file not readable: ${MODELS_FILE:-<empty>}" >&2
+  exit 2
+fi
+if [ "$MCP_FILE_EXPLICIT" -eq 1 ] && { [ -z "$MCP_FILE" ] || [ ! -r "$MCP_FILE" ]; }; then
+  echo "dsh-sbx: mcp file not readable: ${MCP_FILE:-<empty>}" >&2
+  exit 2
+fi
 
 # ── Opt-in read-only GitHub helpers (host-proxied via --secret; zero PAT inside VM) ──
 if [ "$ENABLE_GITHUB_RO" -eq 1 ]; then
@@ -388,7 +439,7 @@ fi
 # Load default or docs-only egress allowlist unless --no-allowlist or --airgapped was passed
 if [ "$USE_DOCS_ONLY" -eq 1 ]; then
   add_allow_file "$DOCS_ALLOWLIST"
-elif [ "$USE_DEFAULT_ALLOWLIST" -eq 1 ] && [ -r "$DEFAULT_ALLOWLIST" ]; then
+elif [ "$USE_DEFAULT_ALLOWLIST" -eq 1 ]; then
   add_allow_file "$DEFAULT_ALLOWLIST"
 fi
 
@@ -469,7 +520,7 @@ case "$WORKSPACE_MODE" in
       if [ -n "$(git -C "$REAL_PWD" status --porcelain 2>/dev/null)" ]; then
         echo "[dsh-sbx] note: --worktree checks out HEAD; uncommitted host changes in ${REAL_PWD} are not included" >&2
       fi
-      WT_TMP_BASE="${XDG_RUNTIME_DIR:-/tmp}"
+      WT_TMP_BASE="$(temp_base_dir)"
       TMP_WORKTREE="$(mktemp -d "${WT_TMP_BASE%/}/dsh-worktree.XXXXXX")"
       git -C "$REAL_PWD" worktree add --detach "$TMP_WORKTREE" HEAD >/dev/null
       WORKTREE_BASE_HEAD="$(git -C "$TMP_WORKTREE" rev-parse HEAD)"
@@ -650,7 +701,7 @@ if [ -n "$GPG_KEY_SPEC" ]; then
       echo "dsh-sbx: GPG public key not found on host for '${EFFECTIVE_GPG_KEY}'" >&2
       exit 1
     fi
-    GPG_TMP_BASE="${XDG_RUNTIME_DIR:-/tmp}"
+    GPG_TMP_BASE="$(temp_base_dir)"
     TMP_GPG_PUB="$(mktemp "${GPG_TMP_BASE%/}/dsh-gpg-pubkey.XXXXXX")"
     chmod 0600 "$TMP_GPG_PUB"
     gpg --batch --export "$EFFECTIVE_GPG_FPR" > "$TMP_GPG_PUB"
@@ -679,6 +730,10 @@ fi
 # ── Host-mounted read-only LLM config (`models.patch.yml`) & session overrides ──
 if [ -n "$MODELS_FILE" ] && [ -r "$MODELS_FILE" ]; then
   MSB_ARGS+=(--mount-file "${MODELS_FILE}:/etc/dsh/models.patch.yml:ro,uid=0,gid=0")
+fi
+# ── Host-mounted read-only non-SearXNG MCP server config (`mcp.patch.yml`) ──
+if [ -n "$MCP_FILE" ] && [ -r "$MCP_FILE" ]; then
+  MSB_ARGS+=(--mount-file "${MCP_FILE}:/etc/dsh/mcp.patch.yml:ro,uid=0,gid=0")
 fi
 if [ -n "$LLM_PROVIDER_OVERRIDE" ]; then
   MSB_ARGS+=(-e "LOCAL_LLM_PROVIDER=${LLM_PROVIDER_OVERRIDE}")
@@ -849,20 +904,37 @@ fi
 
 # ── Opt-in VM-local rootless Podman mode & explicit resource overrides ──
 if [ "$ENABLE_CONTAINERS" -eq 1 ]; then
-  # Use flat ext4 rootfs on msb 0.8.5+ (`msb load --materialize`), falling back to sized layered rootfs on 0.8.3.
+  # Docker needs a non-OverlayFS data root: use a flat ext4 root on msb 0.8.5+
+  # (`msb load --materialize`) or a private ext4 disk via `--mount-owned` when supported.
   # security=default is required for setuid newuidmap/newgidmap (rootless Podman); zero doas/sudo exists in the image.
+  MSB_HAS_FLAT=0
+  MSB_HAS_OWNED=0
+  if command -v msb >/dev/null 2>&1; then
+    if msb load --help 2>&1 | grep -q -- '--materialize'; then MSB_HAS_FLAT=1; fi
+    if msb run --help 2>&1 | grep -q -- '--mount-owned'; then MSB_HAS_OWNED=1; fi
+  fi
   CONTAINER_ROOT_DISK="${FLAT_DISK_SIZE}"
-  if command -v msb >/dev/null 2>&1 && msb load --help 2>&1 | grep -q -- '--materialize'; then
+  if [ "$MSB_HAS_FLAT" -eq 1 ]; then
     CONTAINER_ROOT_DISK="flat:${FLAT_DISK_SIZE}"
   fi
   ROOT_DISK="$CONTAINER_ROOT_DISK"
+  if [ "$DRY_RUN" -eq 0 ] && [ "$MSB_HAS_FLAT" -eq 0 ] && [ "$MSB_HAS_OWNED" -eq 0 ]; then
+    echo "dsh-sbx: --containers requires microsandbox with flat root disk or --mount-owned support (msb 0.8.5+)" >&2
+    exit 1
+  fi
   MSB_ARGS+=(
     --cpus "${CPUS_OVERRIDE:-4}"
     --memory "${MEMORY_OVERRIDE:-4G}"
     --security default
     --user 0:0
     -e "DSH_MOUNT_RSHARED=1"
+    -e "DSH_DOCKERD=1"
   )
+  # Give dockerd a real ext4 data root (microsandbox docker-in-sandbox guidance) when msb
+  # supports owned disks; the entrypoint starts dockerd as root before dropping to UID 1000.
+  if [ "$MSB_HAS_OWNED" -eq 1 ]; then
+    MSB_ARGS+=(--mount-owned "/var/lib/docker:kind=disk,size=${FLAT_DISK_SIZE}")
+  fi
 else
   [ -n "$CPUS_OVERRIDE" ] && MSB_ARGS+=(--cpus "$CPUS_OVERRIDE")
   [ -n "$MEMORY_OVERRIDE" ] && MSB_ARGS+=(--memory "$MEMORY_OVERRIDE")
@@ -875,7 +947,7 @@ if [ -n "$K8S_CONTEXT" ] || [ -n "$K8S_KUBECONFIG" ]; then
     exit 1
   fi
 
-  KUBE_TMP_BASE="${XDG_RUNTIME_DIR:-/tmp}"
+  KUBE_TMP_BASE="$(temp_base_dir)"
   TMP_KUBE="$(mktemp "${KUBE_TMP_BASE%/}/dsh-kubeconfig.XXXXXX")"
   chmod 0600 "$TMP_KUBE"
 

@@ -1,5 +1,9 @@
 # Read-only technical documentation egress allowlist loaded by `dsh-sbx --docs-only`.
 #
+# Tracked template. Copy to `egress-docs.txt` (gitignored) to customize; `dsh-sbx`
+# uses the local `egress-docs.txt` when present and otherwise falls back to this
+# `.example` template. No image rebuild is needed.
+#
 # Middle tier between full `egress-allowlist.txt` and `--airgapped`:
 #   - Permits HTTPS (:443, `--tls-intercept`, `strict: true`) ONLY to read-only reference
 #     and documentation hosts.

@@ -121,8 +121,10 @@ ENV DSH_HOME=/home/node/.dsh \
     NETAVARK_FW=none \
     NODE_ENV=production
 
-# 1. Apply latest Alpine patches, install CLI tools + rootless Podman & kubectl, configure runtime
-#    directories, and strip ALL Node package managers (and zero doas/sudo) in one layer.
+# 1. Apply latest Alpine patches, install CLI tools + Docker engine + rootless Podman & kubectl,
+#    configure runtime directories, and strip ALL Node package managers (and zero doas/sudo) in
+#    one layer. `docker-cli` (real Docker CLI) intentionally replaces `podman-docker`, which
+#    conflicts on /usr/bin/docker; `podman`/`podman-compose` remain available as commands.
 RUN apk upgrade --no-cache \
     && apk add --no-cache \
       bash \
@@ -131,6 +133,10 @@ RUN apk upgrade --no-cache \
       crun \
       curl \
       diffutils \
+      docker-cli \
+      docker-cli-buildx \
+      docker-cli-compose \
+      docker-engine \
       fd \
       fuse-overlayfs \
       fzf \
@@ -147,7 +153,6 @@ RUN apk upgrade --no-cache \
       patch \
       podman \
       podman-compose \
-      podman-docker \
       procps-ng \
       python3 \
       ripgrep \
@@ -179,7 +184,6 @@ RUN apk upgrade --no-cache \
     && printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\nruntime = "crun"\n\n[network]\nnetwork_backend = "netavark"\nfirewall_driver = "none"\ndefault_rootless_network_cmd = "pasta"\n' > /etc/containers/containers.conf \
     && printf '[storage]\ndriver = "overlay"\n\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' > /etc/containers/storage.conf \
     && printf 'unqualified-search-registries = ["docker.io"]\n' > /etc/containers/registries.conf \
-    && touch /etc/containers/nodocker \
     && chown -R 1000:1000 /home/node /workspace \
     && rm -rf \
        /usr/local/bin/pnpm /usr/local/bin/pnpx \

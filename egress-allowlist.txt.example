@@ -1,5 +1,9 @@
 # Default authorized egress allowlist loaded automatically by `dsh-sbx`.
 #
+# Tracked template. Copy to `egress-allowlist.txt` (gitignored) to customize; `dsh-sbx`
+# uses the local `egress-allowlist.txt` when present and otherwise falls back to this
+# `.example` template. No image rebuild is needed.
+#
 # Enforced on the HOST outside the KVM microVM by microsandbox (`smoltcp` + `--tls-intercept`,
 # `strict: true`). Every website, domain, raw IP, and DNS lookup NOT listed here is blocked.
 #
@@ -56,11 +60,17 @@ proxy.golang.org
 sum.golang.org
 dl-cdn.alpinelinux.org
 
+# ── Official DSH connectors ──
+# Linear connector (`@deepseek-ai/dsh-linear`): hosted MCP at mcp.linear.app plus OAuth
+# discovery/registration/token hosts. The browser authorization page opens on the host.
+linear.app
+*.linear.app
+
 # ── Vulnerability Databases (grype) ──
 # grype ships in the image; its DB is downloaded on first use from this host only (v6 listing + blobs).
 grype.anchore.io
 
-# ── Container / OCI Registries (Podman) ──
+# ── Container / OCI Registries (Docker + Podman) ──
 registry-1.docker.io
 auth.docker.io
 index.docker.io
@@ -74,9 +84,44 @@ prod-registry-k8s-io-eu-west-1.s3.amazonaws.com
 quay.io
 cdn01.quay.io
 cdn02.quay.io
+# kind release downloads (redirects to GitHub release assets; used with `--containers`)
+kind.sigs.k8s.io
 
 # ── Open-Weight AI & Research ──
 huggingface.co
 cdn-lfs.hf.co
 cdn-lfs-us-1.hf.co
 arxiv.org
+bcr.bazel.build
+releases.bazel.build
+mirror.bazel.build
+storage.googleapis.com
+go.dev
+dl.google.com
+proxy.golang.org
+sum.golang.org
+github.com
+api.github.com
+raw.githubusercontent.com
+objects.githubusercontent.com
+codeload.github.com
+registry-1.docker.io
+auth.docker.io
+production.cloudflare.docker.com
+hub.docker.com
+registry.k8s.io
+ghcr.io
+pkg-containers.githubusercontent.com
+codeberg.org
+code.forgejo.org
+data.forgejo.org
+www.cisa.gov
+nvd.nist.gov
+services.nvd.nist.gov
+epss.empiricalsecurity.com
+api.osv.dev
+api.github.com
+deb.debian.org
+security.debian.org
+grype.anchore.io
+toolbox-data.anchore.io

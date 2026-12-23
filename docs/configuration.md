@@ -9,11 +9,15 @@ All personal overlays and model/provider definitions are **gitignored**. The rep
 | Tracked Template | Local Gitignored Override | Rebuild Required? |
 |---|---|---|
 | [models.patch.yml.example](../models.patch.yml.example) | `models.patch.yml` | **No** (mounted `:ro` at runtime) |
+| [mcp.patch.yml.example](../mcp.patch.yml.example) | `mcp.patch.yml` | **No** (mounted `:ro` at runtime) |
+| [egress-allowlist.txt.example](../egress-allowlist.txt.example) | `egress-allowlist.txt` | **No** (read by `dsh-sbx` on the host) |
+| [egress-docs.txt.example](../egress-docs.txt.example) | `egress-docs.txt` | **No** (read by `dsh-sbx --docs-only` on the host) |
 | [hardened-base.patch.yml.example](../hardened-base.patch.yml.example) | `hardened-base.patch.yml` | Yes (`./scripts/build.sh`) |
 | [hardened-tui.patch.yml.example](../hardened-tui.patch.yml.example) | `hardened-tui.patch.yml` | Yes (`./scripts/build.sh`) |
 | [hardened-web.patch.yml.example](../hardened-web.patch.yml.example) | `hardened-web.patch.yml` | Yes (`./scripts/build.sh`) |
 
-- **`dsh-sbx`** automatically mounts `models.patch.yml` if present, falling back to `models.patch.yml.example` (override per run with `--models-file <path>` or `DSH_MODELS_FILE`).
+- **`dsh-sbx`** automatically mounts `models.patch.yml` and `mcp.patch.yml` if present, falling back to their `.example` templates (override per run with `--models-file <path>` / `--mcp-file <path>` or `DSH_MODELS_FILE` / `DSH_MCP_FILE`). `mcp.patch.yml` carries non-SearXNG MCP servers; the SearXNG MCP row stays in `hardened-base.patch.yml`.
+- **Egress allowlists:** `dsh-sbx` reads local `egress-allowlist.txt` / `egress-docs.txt` when present, otherwise falls back to `egress-allowlist.txt.example` / `egress-docs.txt.example`. Override per run with `DSH_ALLOWLIST_FILE` / `DSH_DOCS_ALLOWLIST_FILE`; use `--allow-file` for extra entries and `--no-allowlist` to skip the default.
 - **`Dockerfile`** automatically bakes local `hardened-*.patch.yml` overrides if present, falling back to `hardened-*.patch.yml.example` in fresh clones and CI.
 - **Single source of truth for default model/provider:** Do **not** set `LOCAL_LLM_PROVIDER`, `LOCAL_LLM_BASE_URL`, or `LOCAL_LLM_MODEL` in `Sandboxfile`. Editing `agent-default-model` in `models.patch.yml` automatically applies to `tui`, `headless`, `web`, and `acp` on the next launch with zero image rebuilds.
 
@@ -174,6 +178,24 @@ curl -s "$SEARXNG_URL/search?q=alpine+musl&format=json" | jq -r '.results[].url'
 
 > DSH 0.2.2's own `web_search` tool is backed by a DeepSeek-style search API (`dsh-web-search-deepseek` / `dsh-web-deepseek-api`), not by SearXNG — there is no SearXNG provider upstream. `SEARXNG_URL` is the supported way to give the agent real search results today.
 
+## 2c. Official DSH Connector Plugins (Linear)
+
+The image pins the official `@deepseek-ai/dsh-linear` connector in [deps/cli/package.json](../deps/cli/package.json). On boot, `dsh-entrypoint.sh` merges the package dependency and bundle entry into the writable web profile manifest (`<DSH_HOME>/profiles/web/package.json`), so the **Linear** plugin is enabled for the web profile and appears on the Plugins page. The bundle itself inserts the `linear` row and requires `dsh-web-app`'s MCP manager, so it is deliberately not added to the TUI/headless/ACP profiles.
+
+- **Connect an account:** open **Plugins → Linear → Connect Linear** in the Web UI. The plugin registers Linear's hosted MCP endpoint (`https://mcp.linear.app/mcp`) with the shared MCP manager and stores the OAuth grant under the fixed credential key `mcp-client/linear`.
+- **Egress:** the default [egress-allowlist.txt.example](../egress-allowlist.txt.example) (or local `egress-allowlist.txt` override) permits `linear.app` and `*.linear.app` (MCP endpoint plus OAuth discovery/registration/token hosts). The browser authorization page opens on the host; `--airgapped`, `--docs-only`, or a custom allowlist needs these entries added explicitly.
+- **OAuth callback:** DSH derives the callback URL from the Web host's bind origin. The entrypoint binds DSH to loopback and proxies that listener on the guest `eth0` IPv4 where the host `-p 127.0.0.1:<port>:<port>` forward lands, so the callback is `http://127.0.0.1:<port>/mcp/oauth/callback/<hash>` — a loopback HTTP redirect that OAuth providers accept — and travels through the same forwarded port as the Web UI.
+- **Rebuild required:** changing the pinned connector version or its config requires `./scripts/build.sh` so the package and entrypoint change are baked into the image.
+
+## 2d. Additional Official Web Bundles
+
+`dsh-entrypoint.sh` also enables two optional bundles shipped with DSH in the web profile:
+
+- **`@deepseek-ai/dsh-client-ui-connectors`** — adds the **Connectors** tab to the Plugins page (official connector list, plus adding, editing, testing, and importing custom MCP servers).
+- **`@deepseek-ai/dsh-experimental-forge-bundle`** — enables the change-request panel and Git worktree tooling (`worktree`, `tool-worktree`, `forge`, `forge-github`, `forge-gitlab`, `forge-session`, `forge-panel`).
+
+Both packages are already in the DSH dependency tree, so no separate `deps/cli` pin is needed; the entrypoint merely appends them to `dsh.profile.bundles` in the writable web profile manifest. They are web-only bundles. The forge panel's GitHub state comes from the guest `gh` CLI, which is only authenticated when a token is provided (for example via `dsh-sbx --github-ro`).
+
 ---
 
 ## 3. Egress Allowlist Tiers
@@ -182,8 +204,8 @@ curl -s "$SEARXNG_URL/search?q=alpine+musl&format=json" | jq -r '.results[].url'
 
 | Mode | Command | Allowed Outbound Traffic |
 |---|---|---|
-| **Default allowlist** | `dsh-sbx` | Local LLM `:8000` and HTTPS `:443` domains in [egress-allowlist.txt](../egress-allowlist.txt) |
-| **Docs-only tier** | `dsh-sbx --docs-only --no-searxng` | Local LLM `:8000` and read-only technical docs in [egress-docs.txt](../egress-docs.txt) (zero UGC/git/package upload hosts) |
+| **Default allowlist** | `dsh-sbx` | Local LLM `:8000` and HTTPS `:443` domains in local `egress-allowlist.txt` or [egress-allowlist.txt.example](../egress-allowlist.txt.example) |
+| **Docs-only tier** | `dsh-sbx --docs-only --no-searxng` | Local LLM `:8000` and read-only technical docs in local `egress-docs.txt` or [egress-docs.txt.example](../egress-docs.txt.example) (zero UGC/git/package upload hosts) |
 | **Custom allowlist** | `dsh-sbx --no-allowlist --allow-file ./allow.txt` | Local LLM `:8000` and only endpoints in `./allow.txt` |
 | **Strict air-gap** | `dsh-sbx --airgapped` (or `--no-allowlist`) | Local LLM `:8000` only (zero internet) |
 
@@ -208,11 +230,11 @@ dsh-sbx --dry-run --airgapped
 ## 4. Locale, Resources, State & Web UI
 
 - **English UI defaults:** `DSH_TUI_LANG=en` and `LANG=en_US.UTF-8` are pinned in `Dockerfile` and `Sandboxfile`.
-- **Resources & guest disk size:** Override defaults (`2 vCPU / 2G RAM / 20G disk`, or `4 vCPU / 4G RAM / 20G disk` with `--containers`) per session via `--cpus <N>`, `--memory <SIZE>`, and `--disk <SIZE>` (or `DSH_ROOT_DISK` / `DSH_FLAT_DISK_SIZE`).
+- **Resources & guest disk size:** Override defaults (`2 vCPU / 2G RAM / 20G disk`, or `4 vCPU / 4G RAM / 20G disk` with `--containers`) per session via `--cpus <N>`, `--memory <SIZE>`, and `--disk <SIZE>` (or `DSH_ROOT_DISK` / `DSH_FLAT_DISK_SIZE`); `--disk` also sizes the `--containers` Docker data disk mounted at `/var/lib/docker`.
 - **State isolation:** By default, 6 shared named volumes persist DSH/TUI/Podman state across projects. Isolate state per project with `--state <name>` (mounts dedicated `dsh-state-<name>` volume) or discard everything on exit with `--ephemeral-state`.
 - **Git author metadata:** Strictly opt-in via `--git-identity`, `--git-name <name>`, and `--git-email <email>` (forwards `GIT_AUTHOR_*` / `GIT_COMMITTER_*` without exposing any keys or `~/.gitconfig`).
 - **Resuming sessions:** `dsh-sbx --resume <session-id>` (or `DSH_TUI_RESUME_SESSION=<id> dsh-sbx`).
-- **Hardened Web UI:** `dsh-sbx web` (or `dsh-sbx --web-port 3081 web`) binds DSH to the guest's `eth0` IPv4 and publishes **only** `127.0.0.1:<port>` on the host with `--public-url` and `--trusted-host` fencing.
+- **Hardened Web UI:** `dsh-sbx web` (or `dsh-sbx --web-port 3081 web`) binds DSH to loopback behind a guest ingress proxy on the `eth0` IPv4, and publishes **only** `127.0.0.1:<port>` on the host with `--public-url` and `--trusted-host` fencing. This keeps OAuth redirect URIs loopback so providers accept them.
 
 ---
 

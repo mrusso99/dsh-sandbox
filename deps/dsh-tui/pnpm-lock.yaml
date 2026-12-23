@@ -677,8 +677,8 @@ packages:
     resolution: {integrity: sha512-EMLJS934qwt2MLO/a5o+T/89HGbuXZPwmCpHIhHO+DVrm+y5tHlEHgpZzlC2o4yW/rFPHRFO9xSMafzqH4wH5A==}
     engines: {node: '>=18'}
 
-  marked@18.4.2:
-    resolution: {integrity: sha512-EHujIgGWudiac7qfNcbxZNaxyQej0dGsZhcxGzbnO4HeqaAntrvOnVE5RGrDRMMLjnmooblSINei/xD05Ma0wQ==}
+  marked@18.4.4:
+    resolution: {integrity: sha512-ckL5Z3LCJOwBqkBvc8CyXeLTQEuudO3UPs7aqAt//ffRQX8vsX/T5aIHmyl4ppMXUwQbZCRzGCQVtlYRgPbGkA==}
     engines: {node: '>= 20'}
     hasBin: true
 
@@ -860,7 +860,7 @@ snapshots:
       highlight.js: 11.13.0
       indent-string: 5.0.0
       lovely-mermaid: 0.3.3
-      marked: 18.4.2
+      marked: 18.4.4
       react: 19.3.1
       react-reconciler: 0.34.0(react@19.3.1)
       semver: 7.8.6
@@ -1102,7 +1102,7 @@ snapshots:
 
   lovely-mermaid@0.3.3: {}
 
-  marked@18.4.2: {}
+  marked@18.4.4: {}
 
   mz@2.7.0:
     dependencies:

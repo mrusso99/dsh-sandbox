@@ -26,7 +26,7 @@ while [ "$#" -gt 0 ]; do
     --engine) [ "$#" -ge 2 ] || { echo "build.sh: --engine requires docker|podman" >&2; exit 2; }; ENGINE="$2"; shift 2 ;;
     --engine=*) ENGINE="${1#*=}"; shift ;;
     -h|--help)
-      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
       exit 0 ;;
     *)
       echo "build.sh: unknown option '$1' (expected --no-cache, --platform, --push, --engine or --help)" >&2
@@ -65,34 +65,7 @@ host_platform() {
 source "${ROOT_DIR}/versions.env"
 
 # Pre-check cross-file version parity so we never build a tag that disagrees with Sandboxfile or deps/.
-python3 - "$ROOT_DIR" "$DSH_VERSION" "$DSH_TUI_VERSION" <<'PYEOF'
-import json, pathlib, sys, yaml
-
-root = pathlib.Path(sys.argv[1])
-dsh_ver, tui_ver = sys.argv[2], sys.argv[3]
-
-sbx = yaml.safe_load((root / "Sandboxfile").read_text())
-expected_img = f"ghcr.io/mrusso99/dsh-sandbox:{dsh_ver}"
-assert sbx.get("image") == expected_img, f"Sandboxfile image '{sbx.get('image')}' != '{expected_img}'"
-
-cli_pkg = json.loads((root / "deps/cli/package.json").read_text())
-assert cli_pkg["dependencies"]["@deepseek-ai/dsh"] == dsh_ver, "deps/cli/package.json DSH_VERSION mismatch"
-
-tui_pkg = json.loads((root / "deps/dsh-tui/package.json").read_text())
-assert tui_pkg["dependencies"]["@deepseek-harness-tui/dsh-tui"] == tui_ver, "deps/dsh-tui/package.json DSH_TUI_VERSION mismatch"
-
-skills_root = root / "skills"
-if skills_root.is_dir():
-    for entry in sorted(skills_root.iterdir()):
-        if entry.name.startswith(".") or not entry.is_dir():
-            continue
-        has_skill = (
-            (entry / "SKILL.md").is_file()
-            or any((entry / "skills").glob("*/SKILL.md"))
-            or any((entry / ".agents" / "skills").glob("*/SKILL.md"))
-        )
-        assert has_skill, f"skills/{entry.name} is empty or missing SKILL.md — run: git submodule update --init --recursive"
-PYEOF
+python3 "${ROOT_DIR}/scripts/check-versions.py" "$ROOT_DIR"
 
 IMAGE_TAG="${IMAGE_TAG:-ghcr.io/mrusso99/dsh-sandbox:${DSH_VERSION}}"
 MATERIALIZE="${MSB_MATERIALIZE:-all}"

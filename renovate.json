@@ -109,6 +109,7 @@
       "description": "Group DSH and TUI updates atomically across versions.env, Sandboxfile, and deps/ (manual review, never automerge)",
       "matchPackageNames": [
         "@deepseek-ai/dsh",
+        "@deepseek-ai/dsh-linear",
         "@deepseek-harness-tui/dsh-tui"
       ],
       "groupName": "deepseek-harness-and-plugins",
@@ -118,7 +119,7 @@
     },
     {
       "description": "Allow prerelease updates for @deepseek-ai/dsh while it remains in 0.x preview",
-      "matchPackageNames": ["@deepseek-ai/dsh"],
+      "matchPackageNames": ["@deepseek-ai/dsh", "@deepseek-ai/dsh-linear"],
       "ignoreUnstable": false
     },
     {

@@ -39,7 +39,7 @@ case "${1:-}" in
     [ -n "${2:-}" ] && IMAGE_REF="$2"
     ;;
   -h|--help)
-    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
@@ -89,6 +89,7 @@ root = pathlib.Path(sys.argv[1])
 required_yaml = [
     "Sandboxfile",
     "models.patch.yml.example",
+    "mcp.patch.yml.example",
     "hardened-base.patch.yml.example",
     "hardened-tui.patch.yml.example",
     "hardened-web.patch.yml.example",
@@ -103,6 +104,7 @@ required_yaml = [
 ]
 optional_local_yaml = [
     "models.patch.yml",
+    "mcp.patch.yml",
     "hardened-base.patch.yml",
     "hardened-tui.patch.yml",
     "hardened-web.patch.yml",
@@ -121,10 +123,10 @@ PYEOF
   run_check "Gitignore hygiene (local patches, secrets & pycache ignored; .example templates tracked)" bash -c '
     set -euo pipefail
     cd "'"$ROOT_DIR"'"
-    for must_ignore in models.patch.yml hardened-base.patch.yml hardened-tui.patch.yml hardened-web.patch.yml scripts/__pycache__/foo.pyc my.kubeconfig; do
+    for must_ignore in models.patch.yml mcp.patch.yml hardened-base.patch.yml hardened-tui.patch.yml hardened-web.patch.yml egress-allowlist.txt egress-docs.txt scripts/__pycache__/foo.pyc my.kubeconfig; do
       git check-ignore -q "$must_ignore" || { echo "Expected .gitignore to ignore: $must_ignore" >&2; exit 1; }
     done
-    for must_keep in models.patch.yml.example hardened-base.patch.yml.example hardened-tui.patch.yml.example hardened-web.patch.yml.example deps/dsh-tui/cordis.patch.yml scripts/k8s-readonly-kubeconfig.sh; do
+    for must_keep in models.patch.yml.example mcp.patch.yml.example hardened-base.patch.yml.example hardened-tui.patch.yml.example hardened-web.patch.yml.example egress-allowlist.txt.example egress-docs.txt.example deps/dsh-tui/cordis.patch.yml scripts/k8s-readonly-kubeconfig.sh; do
       if git check-ignore -q "$must_keep"; then
         echo "Expected .gitignore NOT to ignore: $must_keep" >&2
         exit 1
@@ -142,44 +144,16 @@ PYEOF
     bash -n "'"$ROOT_DIR"'/scripts/review-diff.sh"
     bash -n "'"$ROOT_DIR"'/scripts/skills.sh"
     bash -n "'"$ROOT_DIR"'/scripts/test.sh"
-    python3 -c "import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_text())" "'"$ROOT_DIR"'/scripts/mock_llama_server.py"
+    for py in "'"$ROOT_DIR"'/scripts/mock_llama_server.py" "'"$ROOT_DIR"'/scripts/check-versions.py"; do
+      python3 -c "import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_text())" "$py"
+    done
     if command -v node >/dev/null 2>&1; then
       node --check "'"$ROOT_DIR"'/scripts/canary_guest.mjs"
     fi
   '
 
-  run_check "Cross-file version parity (versions.env, Sandboxfile, deps/, canary.sh)" python3 - "$ROOT_DIR" <<'PYEOF'
-import json, pathlib, re, sys, yaml
-
-root = pathlib.Path(sys.argv[1])
-versions = {}
-for line in (root / "versions.env").read_text().splitlines():
-    line = line.split("#", 1)[0].strip()
-    if "=" in line:
-        k, v = line.split("=", 1)
-        versions[k.strip()] = v.strip()
-
-dsh_v = versions["DSH_VERSION"]
-tui_v = versions["DSH_TUI_VERSION"]
-
-sbx = yaml.safe_load((root / "Sandboxfile").read_text())
-assert sbx.get("image") == f"ghcr.io/mrusso99/dsh-sandbox:{dsh_v}", f"Sandboxfile image mismatch: {sbx.get('image')}"
-
-cli_pkg = json.loads((root / "deps/cli/package.json").read_text())
-assert cli_pkg["dependencies"]["@deepseek-ai/dsh"] == dsh_v
-
-tui_pkg = json.loads((root / "deps/dsh-tui/package.json").read_text())
-assert tui_pkg["dependencies"]["@deepseek-harness-tui/dsh-tui"] == tui_v
-
-cli_ws = yaml.safe_load((root / "deps/cli/pnpm-workspace.yaml").read_text())
-assert f"@deepseek-ai/dsh@{dsh_v}" in cli_ws.get("minimumReleaseAgeExclude", [])
-
-tui_ws = yaml.safe_load((root / "deps/dsh-tui/pnpm-workspace.yaml").read_text())
-assert f"@deepseek-harness-tui/dsh-tui@{tui_v}" in tui_ws.get("minimumReleaseAgeExclude", [])
-
-canary_txt = (root / "scripts/canary.sh").read_text()
-assert not re.search(r"^\s*exec\s+msb\b", canary_txt, flags=re.MULTILINE), "scripts/canary.sh must not exec msb (breaks EXIT trap cleanup)"
-PYEOF
+  run_check "Cross-file version parity (versions.env, Sandboxfile, deps/, canary.sh)" \
+    python3 "$ROOT_DIR/scripts/check-versions.py" "$ROOT_DIR"
 
   run_check "Supply-chain hash pinning & Actions script-injection hygiene" python3 - "$ROOT_DIR" <<'PYEOF'
 import json, pathlib, re, sys, yaml
@@ -257,25 +231,30 @@ for forbidden in ("LOCAL_LLM_PROVIDER", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL")
     assert forbidden not in env, f"{forbidden} must NOT be pinned in Sandboxfile (overrides models.patch.yml)"
 PYEOF
 
-  run_check "Egress allowlist hygiene (egress-allowlist.txt & egress-docs.txt)" python3 - "$ROOT_DIR" <<'PYEOF'
+  run_check "Egress allowlist hygiene (local overrides & .example templates)" python3 - "$ROOT_DIR" <<'PYEOF'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
-for rel in ("egress-allowlist.txt", "egress-docs.txt"):
-    lines = []
-    for raw in (root / rel).read_text().splitlines():
-        entry = raw.split("#", 1)[0].strip()
-        if entry:
-            lines.append(entry)
-    assert len(lines) >= 10, f"Expected populated {rel}, found {len(lines)} entries"
-    for e in lines:
-        host = e.split(":", 1)[0]
-        assert host not in ("*", "all", "public", "any", "0.0.0.0/0"), f"Overly broad entry in {rel}: {e}"
-        if host.startswith("*."):
-            assert host.count(".") >= 2, f"Wildcard must have >=2 domain labels in {rel}: {e}"
-    if rel == "egress-docs.txt":
-        hosts = {e.split(":", 1)[0] for e in lines}
-        for forbidden in ("github.com", "api.github.com", "gitlab.com", "huggingface.co", "registry.npmjs.org", "pypi.org"):
-            assert forbidden not in hosts, f"UGC/registry host {forbidden} must NOT be in egress-docs.txt"
+for base in ("egress-allowlist.txt", "egress-docs.txt"):
+    paths = [root / f"{base}.example"]
+    if (root / base).is_file():
+        paths.append(root / base)
+    for path in paths:
+        rel = path.name
+        lines = []
+        for raw in path.read_text().splitlines():
+            entry = raw.split("#", 1)[0].strip()
+            if entry:
+                lines.append(entry)
+        assert len(lines) >= 10, f"Expected populated {rel}, found {len(lines)} entries"
+        for e in lines:
+            host = e.split(":", 1)[0]
+            assert host not in ("*", "all", "public", "any", "0.0.0.0/0"), f"Overly broad entry in {rel}: {e}"
+            if host.startswith("*."):
+                assert host.count(".") >= 2, f"Wildcard must have >=2 domain labels in {rel}: {e}"
+        if base == "egress-docs.txt":
+            hosts = {e.split(":", 1)[0] for e in lines}
+            for forbidden in ("github.com", "api.github.com", "gitlab.com", "huggingface.co", "registry.npmjs.org", "pypi.org"):
+                assert forbidden not in hosts, f"UGC/registry host {forbidden} must NOT be in {rel}"
 PYEOF
 
   run_check "dsh-sbx CLI fail-closed, parsing & dry-run unit tests" bash -c '
@@ -329,9 +308,11 @@ PYEOF
     echo "$REG_OUT" | grep -q -- "--tls-intercept"
     ! echo "$REG_OUT" | grep -q -- "--net-strict"
 
-    # 9. --containers enables rshared + rootless Podman (and --kind is rejected)
+    # 9. --containers enables rshared + in-VM Docker daemon + rootless Podman (and --kind is rejected)
     CONT_OUT="$("$SBX" --dry-run --airgapped --containers)"
     echo "$CONT_OUT" | grep -q "DSH_MOUNT_RSHARED=1"
+    echo "$CONT_OUT" | grep -q "DSH_DOCKERD=1"
+    echo "$CONT_OUT" | grep -q -- "--security default"
     ! "$SBX" --dry-run --kind >/dev/null 2>&1
 
     # 10. --ephemeral-state sets isolated DSH_GUEST_HOME & DSH_HOME
@@ -370,6 +351,8 @@ PYEOF
     ! "$SBX" --dry-run --cpus 0 >/dev/null 2>&1
     ! "$SBX" --dry-run --memory 4TB >/dev/null 2>&1
     ! "$SBX" --dry-run --disk 0G >/dev/null 2>&1
+    ! "$SBX" --dry-run --models-file /nonexistent/models.yml >/dev/null 2>&1
+    ! "$SBX" --dry-run --mcp-file /nonexistent/mcp.yml >/dev/null 2>&1
 
     # 10e. --containers respects explicit --cpus/--memory/--disk overrides & --registry-mirror
     CONT_OVR_OUT="$("$SBX" --dry-run --airgapped --containers --cpus 6 --memory 8G --disk 30G --registry-mirror)"
@@ -554,6 +537,7 @@ run_ci_tests() {
   run_check "Runtime UID 1000, zero package managers, read-only seeds, shared symlink, CLI tools" \
     "${CI_ENGINE}" run --rm --network=none --entrypoint /bin/sh \
       -v "${ROOT_DIR}/models.patch.yml.example:/etc/dsh/models.patch.yml:ro" \
+      -v "${ROOT_DIR}/mcp.patch.yml.example:/etc/dsh/mcp.patch.yml:ro" \
       "${IMAGE_REF}" -c '
         set -eu
         test "$(id -u)" -eq 1000
@@ -563,6 +547,7 @@ run_ci_tests() {
         test "$(readlink /opt/dsh-profiles-seed/node_modules)" = "/opt/dsh-cli/node_modules"
         ! touch /etc/dsh/hardened-base.patch.yml 2>/dev/null
         ! touch /etc/dsh/models.patch.yml 2>/dev/null
+        ! touch /etc/dsh/mcp.patch.yml 2>/dev/null
         ! touch /opt/dsh-cli/tamper 2>/dev/null
         ! touch /opt/dsh-profiles-seed/tamper 2>/dev/null
         ! touch /opt/dsh-skills/tamper 2>/dev/null
@@ -595,10 +580,12 @@ run_ci_tests() {
         podman --version >/dev/null
         test -z "$(docker --version 2>&1 >/dev/null)"
         docker --version >/dev/null
+        dockerd --version >/dev/null
+        docker compose version >/dev/null
+        docker buildx version >/dev/null
         podman-compose --version >/dev/null
         grep -q "fuse-overlayfs" /etc/containers/storage.conf
         test -r /etc/containers/registries.conf
-        test -f /etc/containers/nodocker
         test -d /home/node/.dsh-state
         kubectl version --client >/dev/null
         grype version >/dev/null
@@ -635,9 +622,10 @@ run_ci_tests() {
     echo "$OUT1" | grep -q "NO_DOAS_OK"
   '
 
-  run_check "DSH 4-profile hardening patch regression + models.patch.yml.example layering" \
+  run_check "DSH 4-profile hardening patch regression + models/mcp.patch.yml.example layering" \
     "${CI_ENGINE}" run --rm --network=none --entrypoint /bin/sh \
       -v "${ROOT_DIR}/models.patch.yml.example:/etc/dsh/models.patch.yml:ro" \
+      -v "${ROOT_DIR}/mcp.patch.yml.example:/etc/dsh/mcp.patch.yml:ro" \
       "${IMAGE_REF}" -c '
         set -eu
         check_disabled() {
@@ -674,6 +662,10 @@ JSEOF
           grep -q "contextWindow: 131072" "$f"
           grep -q "id: skill-filesystem" "$f"
         done
+        grep -q "^- id: linear$" /tmp/cfg-web.yml
+        grep -q "^- id: client-ui-connectors$" /tmp/cfg-web.yml
+        grep -q "^- id: tool-worktree$" /tmp/cfg-web.yml
+        grep -q "^- id: forge-panel$" /tmp/cfg-web.yml
         grep -A 25 "^- id: dsh-tui$" /tmp/cfg-tui.yml | grep -q "DSH_TUI_DEFAULT_MODEL"
       '
 
@@ -749,6 +741,7 @@ MEOF
   run_check "End-to-end offline mock-LLM headless streaming + bash tool execution (--network=none)" \
     "${CI_ENGINE}" run --rm --network=none --entrypoint /bin/sh \
       -v "${ROOT_DIR}/models.patch.yml.example:/etc/dsh/models.patch.yml:ro" \
+      -v "${ROOT_DIR}/scripts/mock_llama_server.py:/tmp/mock_llama_server.py:ro" \
       -e LOCAL_LLM_PROVIDER=local \
       -e LOCAL_LLM_BASE_URL=http://127.0.0.1:18000/v1 \
       -e LOCAL_LLM_API_KEY=mock-key \
@@ -756,40 +749,7 @@ MEOF
       -e DSH_PERMISSION_MODE=danger-full-access \
       "${IMAGE_REF}" -c '
         set -eu
-        node -e "
-          const http = require(\"http\");
-          const srv = http.createServer((req, res) => {
-            let body = \"\";
-            req.on(\"data\", c => body += c);
-            req.on(\"end\", () => {
-              if (req.url === \"/v1/models\") {
-                res.writeHead(200, { \"content-type\": \"application/json\" });
-                return res.end(JSON.stringify({ object: \"list\", data: [{ id: \"local-coder\", object: \"model\" }] }));
-              }
-              const parsed = JSON.parse(body || \"{}\");
-              const msgs = parsed.messages || [];
-              const hasTool = msgs.some(m => m.role === \"tool\");
-              res.writeHead(200, { \"content-type\": \"text/event-stream\" });
-              if (!hasTool && body.includes(\"RUN_TOOL_E2E\")) {
-                const args = JSON.stringify({ command: \"echo TOOL_EXEC_OK > /workspace/.e2e_tool_check && cat /workspace/.e2e_tool_check\", description: \"e2e tool test\" });
-                const chunks = [
-                  { id: \"cmpl-t\", object: \"chat.completion.chunk\", created: 1, model: \"local-coder\", choices: [{ index: 0, delta: { role: \"assistant\", content: null, tool_calls: [{ index: 0, id: \"call_e2e_1\", type: \"function\", function: { name: \"bash\", arguments: args } }] }, finish_reason: null }] },
-                  { id: \"cmpl-t\", object: \"chat.completion.chunk\", created: 1, model: \"local-coder\", choices: [{ index: 0, delta: {}, finish_reason: \"tool_calls\" }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
-                ];
-                for (const c of chunks) res.write(\"data: \" + JSON.stringify(c) + \"\n\n\");
-                return res.end(\"data: [DONE]\n\n\");
-              }
-              const reply = hasTool ? \"MOCK_TOOL_E2E_OK\" : \"MOCK_E2E_OK\";
-              const chunks = [
-                { id: \"cmpl-1\", object: \"chat.completion.chunk\", created: 1, model: \"local-coder\", choices: [{ index: 0, delta: { role: \"assistant\", content: reply }, finish_reason: null }] },
-                { id: \"cmpl-1\", object: \"chat.completion.chunk\", created: 1, model: \"local-coder\", choices: [{ index: 0, delta: {}, finish_reason: \"stop\" }], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } },
-              ];
-              for (const c of chunks) res.write(\"data: \" + JSON.stringify(c) + \"\n\n\");
-              res.end(\"data: [DONE]\n\n\");
-            });
-          });
-          srv.listen(18000, \"127.0.0.1\");
-        " &
+        python3 /tmp/mock_llama_server.py --host 127.0.0.1 --port 18000 --log "" &
         MPID=$!
         trap "kill $MPID 2>/dev/null || true" EXIT
         # Poll readiness instead of fixed sleep
@@ -797,9 +757,9 @@ MEOF
           curl -fsS --max-time 1 http://127.0.0.1:18000/v1/models >/dev/null 2>&1 && break
           sleep 0.1
         done
-        OUT="$(/usr/local/bin/dsh-sandbox headless --json "RUN_TOOL_E2E")"
-        echo "$OUT" | grep -q "MOCK_TOOL_E2E_OK"
-        grep -q "TOOL_EXEC_OK" /workspace/.e2e_tool_check
+        OUT="$(/usr/local/bin/dsh-sandbox headless --json "RUN_BASH_CANARY")"
+        echo "$OUT" | grep -q "TOOL_CANARY_DONE"
+        grep -q "CANARY_WORKSPACE_WRITE" /workspace/agent_created.txt
       '
 }
 
@@ -836,7 +796,7 @@ assert r[\"block_dsh_plugin_add\"].startswith(\"BLOCKED:\"), r[\"block_dsh_plugi
 " "$JSON"
   '
 
-  run_check "Default dsh-sbx: egress-allowlist.txt + blocked non-authorized sites" bash -c '
+  run_check "Default dsh-sbx: egress allowlist (local/.example) + blocked non-authorized sites" bash -c '
     set -euo pipefail
     OUT="$("'"$ROOT_DIR"'/scripts/dsh-sbx" /bin/sh -c "
       echo MODEL_ENV=\${LOCAL_LLM_MODEL:-UNSET}
@@ -943,21 +903,29 @@ assert r[\"block_dsh_plugin_add\"].startswith(\"BLOCKED:\"), r[\"block_dsh_plugi
     ! echo "$OUT" | grep -q "$FAKE_PAT"
   '
 
-  run_check "dsh-sbx --containers rootless Podman + Docker CLI shim + DOCKER_HOST API socket" bash -c '
+  run_check "dsh-sbx --containers in-VM Docker daemon + rootless Podman + DOCKER_HOST API socket" bash -c '
     set -euo pipefail
-    OUT="$("'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped --ephemeral-state --containers /bin/sh -c "
+    OUT="$("'"$ROOT_DIR"'/scripts/dsh-sbx" --airgapped --ephemeral-state --containers --registry-mirror /bin/sh -c "
       echo UID=\$(id -u)
       echo DOCKER_HOST=\$DOCKER_HOST
-      test -S \"\${DOCKER_HOST#unix://}\" && echo SOCK_OK
-      curl -fsS --unix-socket \"\${DOCKER_HOST#unix://}\" http://d/_ping | grep -q OK && echo API_PING_OK
+      test -S /var/run/docker.sock && echo SOCK_OK
+      curl -fsS --unix-socket /var/run/docker.sock http://d/_ping | grep -q OK && echo API_PING_OK
+      docker info --format \"{{.ServerVersion}}\" >/dev/null && echo DOCKER_INFO_OK
+      grep -q \"host.microsandbox.internal:5000\" /etc/docker/daemon.json && echo MIRROR_OK
+      mkdir -p /tmp/docker-build-ctx && cd /tmp/docker-build-ctx
+      printf \"FROM scratch\\nCOPY marker /marker\\n\" > Dockerfile
+      printf \"ok\\n\" > marker
+      docker build -q -t dsh-docker-probe . >/dev/null && echo DOCKER_BUILD_OK
       podman info --format \"{{.Store.GraphDriverName}}\" | grep -q overlay && echo OVERLAY_OK
-      docker info --format \"{{.Host.OCIRuntime.Name}}\" 2>/dev/null | grep -q crun && echo DOCKER_SHIM_OK
     ")"
     echo "$OUT" | grep -q "UID=1000"
+    echo "$OUT" | grep -q "DOCKER_HOST=unix:///var/run/docker.sock"
     echo "$OUT" | grep -q "SOCK_OK"
     echo "$OUT" | grep -q "API_PING_OK"
+    echo "$OUT" | grep -q "DOCKER_INFO_OK"
+    echo "$OUT" | grep -q "MIRROR_OK"
+    echo "$OUT" | grep -q "DOCKER_BUILD_OK"
     echo "$OUT" | grep -q "OVERLAY_OK"
-    echo "$OUT" | grep -q "DOCKER_SHIM_OK"
   '
 
   if command -v ssh-agent >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1; then
@@ -1105,7 +1073,7 @@ except Exception:
 txt = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", " ", buf.decode("utf-8", "replace"))
 assert not exited_early, f"TUI exited prematurely (wait_status={exit_status}): {txt[:500]}"
 assert len(txt.strip()) > 0, "TUI produced empty PTY output (failed to start or crashed silently)"
-for bad in ("did not activate", "ERR_MODULE_NOT_FOUND", "startup failed", "failed to create agent", "waiting for ", "microsandbox:"):
+for bad in ("did not activate", "ERR_MODULE_NOT_FOUND", "startup failed", "failed to create agent", "waiting for ", "microsandbox:", "skipping profile bundle", "incompatible", "patch: entry"):
     assert bad not in txt, f"Found error '{bad}' in TUI output: {txt[:500]}"
 assert "欢迎使用" not in txt, f"TUI booted in Chinese instead of English: {txt[:300]}"
 PYEOF

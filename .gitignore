@@ -8,16 +8,17 @@
 *.crt
 *.p12
 
-# ── Local DSH Cordis overlays & model/provider configs (publish *.example templates) ──
+# ── Local DSH Cordis overlays & model/provider/MCP configs (publish *.example templates) ──
 *.patch.yml
 *.patch.yaml
 !*.patch.yml.example
 !*.patch.yaml.example
 !deps/dsh-tui/cordis.patch.yml
 
-# ── Local overrides, kubeconfigs & custom allowlists ──
+# ── Local overrides, kubeconfigs & custom allowlists (tracked defaults: *.example) ──
 Sandboxfile.local
-egress-allowlist.local.txt
+egress-allowlist.txt
+egress-docs.txt
 *.local.yml
 *.local.yaml
 *kubeconfig*
