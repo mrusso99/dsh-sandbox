@@ -44,17 +44,21 @@
     provider: !!js process.env.LOCAL_LLM_PROVIDER || 'local'
     model: !!js process.env.LOCAL_LLM_MODEL || 'local-model'
 
-# 4. SearXNG over MCP: DSH's official MCP client (`@deepseek-ai/dsh-mcp-client`) connects to the
-#    host-side `mcp-searxng` service (services/docker-compose.yml) over Streamable HTTP and exposes
-#    its tools to the model as `mcp__searxng__*` (searxng_web_search, web_url_read, …).
-#    Dormant unless `MCP_SEARXNG_URL` is set — `dsh-sbx` sets it with `--searxng` (the default) and
-#    omits it for `--no-searxng` / `--airgapped`.
+# 4. SearXNG over MCP: the web profile uses `@deepseek-ai/dsh-mcp-manager/server` so the
+#    server appears under Plugins → Connectors (custom MCP servers, like mcp-server-grafana).
+#    Non-web profiles use a direct `@deepseek-ai/dsh-mcp-client` row. Both expose its tools
+#    as `mcp__searxng__*` (searxng_web_search, web_url_read, …).
+#    Dormant unless `MCP_SEARXNG_URL` is set — `dsh-sbx` sets it with `--searxng` (the default)
+#    and omits it for `--no-searxng` / `--airgapped`.
+#    The web row is static for the Connectors form (default port 8890); its Authorization
+#    header resolves `MCP_SEARXNG_AUTH_TOKEN` from DSH credentials/env (dsh-sbx supplies a
+#    non-secret placeholder when MCP_SEARXNG_HARDEN is off).
 #    Non-SearXNG MCP servers (e.g. the GitHub read-only MCP) are configured separately in the
 #    host-mounted `mcp.patch.yml` overlay (template: `mcp.patch.yml.example`).
 - insert:
     - id: mcp-searxng
       name: '@deepseek-ai/dsh-mcp-client'
-      disabled: !!js "!process.env.MCP_SEARXNG_URL"
+      disabled: !!js "ctx.get('profileContext')?.name === 'web' || !process.env.MCP_SEARXNG_URL"
       config:
         transport: streamable-http
         serverName: searxng
@@ -64,6 +68,17 @@
         closeTimeoutMs: 5000
         expandTemplates: false
         failOnStartupError: false
+    - id: mcp-server-searxng
+      name: '@deepseek-ai/dsh-mcp-manager/server'
+      disabled: !!js "ctx.get('profileContext')?.name !== 'web' || !process.env.MCP_SEARXNG_URL"
+      config:
+        serverName: searxng
+        transport: streamable-http
+        url: http://host.microsandbox.internal:8890/mcp
+        headers:
+          Authorization: 'Bearer ${credential:MCP_SEARXNG_AUTH_TOKEN}'
+        toolCallTimeoutMs: 60000
+        closeTimeoutMs: 5000
 
 # 5. Image-baked DSH skills (sourced from repo `skills/`, baked read-only into `/opt/dsh-skills`).
 #    Discovered automatically via DSH's user-dsh root `<DSH_HOME>/skills` (symlinked to

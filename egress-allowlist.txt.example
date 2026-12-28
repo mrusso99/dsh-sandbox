@@ -66,6 +66,11 @@ dl-cdn.alpinelinux.org
 linear.app
 *.linear.app
 
+# ── MCP servers ──
+# Grafana Cloud hosted MCP over Streamable HTTP (OAuth 2.1; per-stack endpoint
+# https://mcp.grafana.com/mcp/<stack>.grafana.net). The consent page opens in the host browser.
+mcp.grafana.com
+
 # ── Vulnerability Databases (grype) ──
 # grype ships in the image; its DB is downloaded on first use from this host only (v6 listing + blobs).
 grype.anchore.io

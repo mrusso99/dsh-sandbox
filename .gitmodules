@@ -4,3 +4,6 @@
 [submodule "skills/asd-ste100-skill"]
 	path = skills/asd-ste100-skill
 	url = https://github.com/danyuchn/asd-ste100-skill.git
+[submodule "skills/ponytail"]
+	path = skills/ponytail
+	url = https://github.com/dietrichgebert/ponytail.git

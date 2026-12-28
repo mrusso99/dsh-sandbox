@@ -828,13 +828,14 @@ if [ "$ENABLE_SEARXNG" -eq 1 ]; then
   if [ -n "${SEARXNG_AUTH_HEADER:-}" ]; then
     MSB_ARGS+=(-e "SEARXNG_AUTH_HEADER=${SEARXNG_AUTH_HEADER}")
   fi
-  # SearXNG MCP server (services/docker-compose.yml: mcp-searxng) consumed by DSH's
-  # official @deepseek-ai/dsh-mcp-client over Streamable HTTP.
+  # SearXNG MCP server (services/docker-compose.yml: mcp-searxng) over Streamable HTTP:
+  # the web profile uses @deepseek-ai/dsh-mcp-manager/server (visible under Connectors);
+  # non-web profiles use @deepseek-ai/dsh-mcp-client.
   add_net_rule "host:tcp:${MCP_SEARXNG_PORT}"
   MSB_ARGS+=(-e "MCP_SEARXNG_URL=http://host.microsandbox.internal:${MCP_SEARXNG_PORT}/mcp")
-  if [ -n "${MCP_SEARXNG_AUTH_TOKEN:-}" ]; then
-    MSB_ARGS+=(-e "MCP_SEARXNG_AUTH_TOKEN=${MCP_SEARXNG_AUTH_TOKEN}")
-  fi
+  # Always define the token so the web profile's static `${credential:...}` header resolves;
+  # a non-hardened mcp-searxng ignores Authorization. Export the real token when hardening.
+  MSB_ARGS+=(-e "MCP_SEARXNG_AUTH_TOKEN=${MCP_SEARXNG_AUTH_TOKEN:-dsh-searxng-no-auth}")
   if [ "$DRY_RUN" -eq 0 ] && [ -t 2 ]; then
     if ! (exec 3<>"/dev/tcp/127.0.0.1/${SEARXNG_PORT}") 2>/dev/null; then
       echo "[dsh-sbx] note: SearXNG not listening on 127.0.0.1:${SEARXNG_PORT} (start services/docker-compose.yml or pass --no-searxng)" >&2

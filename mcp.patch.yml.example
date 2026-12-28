@@ -5,9 +5,10 @@
 # after the hardened/profile overlays and `models.patch.yml`. No image rebuild is needed.
 #
 # SearXNG's MCP row stays in hardened-base.patch.yml (it follows `dsh-sbx --searxng`).
-# Add other MCP servers here as `- insert:` rows using `@deepseek-ai/dsh-mcp-client`; give
-# each a unique `id` and `serverName`. Keep secrets out of this file: reference env vars
-# or use `dsh-sbx --secret` placeholders.
+# Add other MCP servers here as `- insert:` rows; use `@deepseek-ai/dsh-mcp-client` for
+# static rows and `@deepseek-ai/dsh-mcp-manager/server` for OAuth servers managed on the
+# Connectors tab. Give each a unique `id` and `serverName`. Keep secrets out of this file:
+# reference env vars or use `dsh-sbx --secret` placeholders.
 
 # Official GitHub Read-Only MCP (`dsh-sbx --github-mcp-ro`):
 # Connects to GitHub's hosted `/mcp/readonly` endpoint with `X-MCP-Readonly: true`.
@@ -27,3 +28,21 @@
         closeTimeoutMs: 5000
         expandTemplates: false
         failOnStartupError: false
+
+# Grafana Cloud MCP (OAuth 2.1, Streamable HTTP, per-stack URL):
+# Uncomment in your local `mcp.patch.yml` and replace `<your-stack>` with the stack host,
+# for example `https://mcp.grafana.com/mcp/cubbit.grafana.net`. Authorize from
+# Plugins -> Connectors -> grafana -> Connect (browser OAuth consent). Keep the row static
+# (no `!!js`) so the Connectors page can read and manage it. Optional: add
+# `scope: 'grafana:read grafana:query'` under `oauth` to request read/query tiers only.
+#- insert:
+#    - id: mcp-server-grafana
+#      name: '@deepseek-ai/dsh-mcp-manager/server'
+#      disabled: !!js "ctx.get('profileContext')?.name !== 'web'"
+#      config:
+#        serverName: grafana
+#        transport: streamable-http
+#        url: https://mcp.grafana.com/mcp/<your-stack>.grafana.net
+#        oauth:
+#          credentialKey: mcp-client/grafana
+#        toolLoading: on-demand

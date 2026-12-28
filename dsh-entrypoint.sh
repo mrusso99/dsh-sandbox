@@ -262,6 +262,12 @@ const linear = '@deepseek-ai/dsh-linear'
 const shippedWebBundles = [
   '@deepseek-ai/dsh-client-ui-connectors',
   '@deepseek-ai/dsh-experimental-forge-bundle',
+  '@deepseek-ai/dsh-experimental-session-search',
+  '@deepseek-ai/dsh-timeline',
+  '@deepseek-ai/dsh-session-auto-resume',
+  '@deepseek-ai/dsh-experimental-terminal-bundle',
+  '@deepseek-ai/dsh-experimental-inspector-profile',
+  '@deepseek-ai/dsh-office-frame-forwarding-bundle',
 ].filter(name => fs.existsSync(`/opt/dsh-cli/node_modules/${name}/package.json`))
 let manifest
 let changed = false

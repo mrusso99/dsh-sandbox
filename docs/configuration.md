@@ -122,6 +122,7 @@ dsh-sbx --github-ro --github-mcp-ro
 - **Zero guest exposure:** `--github-ro` passes `GH_TOKEN@api.github.com,raw.githubusercontent.com,codeload.github.com` and pre-encodes `x-access-token:<PAT>` **on the host** into `GH_GIT_BASIC@github.com`. Inside the guest, `gh` sees `$MSB_GH_TOKEN` and `git` receives `http.https://github.com/.extraHeader = Authorization: Basic $MSB_GH_GIT_BASIC` via `GIT_CONFIG_*` env vars (never touching `/workspace/.git/config`).
 - **Exfiltration kill-switch:** Any attempt inside the VM to send `$MSB_GH_TOKEN`, `$MSB_GH_GIT_BASIC`, or `$MSB_MCP_GITHUB_TOKEN` to another domain triggers `block-and-terminate`.
 - **Optional separate token for MCP:** Export `MCP_GITHUB_TOKEN` if you want a distinct PAT from `GH_TOKEN`.
+- **Host `gh auth token` is not a read-only token source:** `gh auth token` only prints the existing `gh` login token (minimum scopes `repo`, `read:org`, `gist`; long-lived). GitHub CLI cannot mint a short-lived read-only token. Use a fine-grained read-only PAT with short expiration as above, or a GitHub App installation token (one hour) minted on the host from the App's private key.
 
 ### Opt-In Git Identity, SSH Agent & GPG Signing (Zero Private Keys in VM)
 
@@ -165,7 +166,7 @@ podman compose --profile searxng up -d        # or: docker compose …
 podman compose --profile registry up -d       # optional pull-through OCI mirror on 127.0.0.1:5000
 ```
 
-- **Hardened SearXNG MCP (`MCP_SEARXNG_HARDEN=true`):** Enables Bearer auth (`MCP_SEARXNG_AUTH_TOKEN`) and strict DNS-rebinding Host/Origin validation on `mcp-searxng` in addition to its built-in DNS-resolving SSRF guard against private/loopback/metadata IPs. Export the matching `MCP_SEARXNG_AUTH_TOKEN` on your host shell so `dsh-sbx` forwards it to `@deepseek-ai/dsh-mcp-client`.
+- **Hardened SearXNG MCP (`MCP_SEARXNG_HARDEN=true`):** Enables Bearer auth (`MCP_SEARXNG_AUTH_TOKEN`) and strict DNS-rebinding Host/Origin validation on `mcp-searxng` in addition to its built-in DNS-resolving SSRF guard against private/loopback/metadata IPs. Export the matching `MCP_SEARXNG_AUTH_TOKEN` on your host shell so `dsh-sbx` forwards it. The Web profile's SearXNG row (listed under **Plugins → Connectors**) reads the token through the `${credential:MCP_SEARXNG_AUTH_TOKEN}` Authorization header template; non-Web profiles use the direct `mcp-searxng` row. When hardening is off, `dsh-sbx` supplies a non-secret placeholder token because the unhardened server ignores Authorization.
 - **Pull-through OCI registry mirror (`--profile registry`):** Runs official `registry:3` in strict read-only pull-through cache mode (`REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io`, pushes disabled). Launch with `dsh-sbx --containers --registry-mirror` (or `--airgapped --containers --registry-mirror` for cached base images).
 
 `dsh-sbx` exposes SearXNG automatically — `SEARXNG_URL=http://host.microsandbox.internal:8889` plus `--net-rule allow@host:tcp:8889` — and prints a note if nothing is listening. Disable per session with `--no-searxng` (or `--airgapped`), and re-enable after `--airgapped` with `--searxng`.
@@ -189,12 +190,45 @@ The image pins the official `@deepseek-ai/dsh-linear` connector in [deps/cli/pac
 
 ## 2d. Additional Official Web Bundles
 
-`dsh-entrypoint.sh` also enables two optional bundles shipped with DSH in the web profile:
+`dsh-entrypoint.sh` also enables these optional bundles shipped with DSH in the web profile:
 
 - **`@deepseek-ai/dsh-client-ui-connectors`** — adds the **Connectors** tab to the Plugins page (official connector list, plus adding, editing, testing, and importing custom MCP servers).
 - **`@deepseek-ai/dsh-experimental-forge-bundle`** — enables the change-request panel and Git worktree tooling (`worktree`, `tool-worktree`, `forge`, `forge-github`, `forge-gitlab`, `forge-session`, `forge-panel`).
+- **`@deepseek-ai/dsh-experimental-session-search`** — adds tools to search and read earlier sessions from the current workspace.
+- **`@deepseek-ai/dsh-timeline`** — task trees, a live progress bar, and timed reports for long-running sessions.
+- **`@deepseek-ai/dsh-session-auto-resume`** — resumes sessions interrupted by a Host restart (asks first when the previous Host stopped soon after starting).
+- **`@deepseek-ai/dsh-experimental-terminal-bundle`** — long-lived commands in terminals visible in the sidebar.
+- **`@deepseek-ai/dsh-experimental-inspector-profile`** — Developer tools: raw session logs, Chat-node inspection, NodeJS/Slot inspector, and Statistics view. It also starts a local NodeJS inspector and unredacted Host fetch capture; disable it when not debugging.
+- **`@deepseek-ai/dsh-office-frame-forwarding-bundle`** — Experimental native read-only Office preview. It renders only when the Host runs inside Desktop; in Web the existing PDF/spreadsheet preview remains.
 
-Both packages are already in the DSH dependency tree, so no separate `deps/cli` pin is needed; the entrypoint merely appends them to `dsh.profile.bundles` in the writable web profile manifest. They are web-only bundles. The forge panel's GitHub state comes from the guest `gh` CLI, which is only authenticated when a token is provided (for example via `dsh-sbx --github-ro`).
+These packages are already in the DSH dependency tree, so no separate `deps/cli` pin is needed; the entrypoint merely appends them to `dsh.profile.bundles` in the writable web profile manifest. The forge panel's GitHub state runs the guest `gh` CLI with its own credential store (it deliberately scrubs `GH_TOKEN`/`GITHUB_TOKEN`); sign in inside the guest with `gh auth login --hostname github.com` to authenticate Forge. `dsh-sbx --github-ro` proxies credentials for the `gh` and `git` tools, but does not authenticate the Forge panel.
+
+## 2e. Non-SearXNG MCP Servers (`mcp.patch.yml`)
+
+`dsh-sbx` mounts the local `mcp.patch.yml` (or the tracked `mcp.patch.yml.example` fallback) read-only at `/etc/dsh/mcp.patch.yml`; the entrypoint applies it after the hardened/profile/model overlays for every profile. Keep the SearXNG rows in `hardened-base.patch.yml` and add all other MCP servers here. SearXNG's web profile row uses `@deepseek-ai/dsh-mcp-manager/server` (static config, default `:8890` URL) so it appears under **Plugins → Connectors** like other custom MCP servers; non-web profiles keep a direct `@deepseek-ai/dsh-mcp-client` row.
+
+- Use `@deepseek-ai/dsh-mcp-client` for static rows (for example the GitHub read-only MCP).
+- Use `@deepseek-ai/dsh-mcp-manager/server` for OAuth servers managed from the **Connectors** tab; keep the row's `config` free of `!!js` expressions so the tab can read and edit it.
+- Guard manager-backed rows so non-Web profiles skip them: `disabled: !!js "ctx.get('profileContext')?.name !== 'web'"` (the `ctx.get('mcpManager') === undefined` form fails to load).
+- Per-run override: `--mcp-file <path>` or `DSH_MCP_FILE`.
+
+Example Grafana Cloud MCP row for the local overlay:
+
+```yaml
+- insert:
+    - id: mcp-server-grafana
+      name: '@deepseek-ai/dsh-mcp-manager/server'
+      disabled: !!js "ctx.get('profileContext')?.name !== 'web'"
+      config:
+        serverName: grafana
+        transport: streamable-http
+        url: https://mcp.grafana.com/mcp/cubbit.grafana.net
+        oauth:
+          credentialKey: mcp-client/grafana
+        toolLoading: on-demand
+```
+
+Grafana Cloud exposes a per-stack Streamable HTTP endpoint at `https://mcp.grafana.com/mcp/<stack>.grafana.net` with OAuth 2.1 (scopes `grafana:read`, `grafana:query`, and `grafana:write`; set `oauth.scope` to request a subset). Authorize from **Plugins → Connectors → grafana → Connect** (browser consent runs on the host). `mcp.grafana.com` is in the default egress allowlist; the local override also permits `cubbit.grafana.net`.
 
 ---
 

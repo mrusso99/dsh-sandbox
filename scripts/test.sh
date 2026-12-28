@@ -664,8 +664,15 @@ JSEOF
         done
         grep -q "^- id: linear$" /tmp/cfg-web.yml
         grep -q "^- id: client-ui-connectors$" /tmp/cfg-web.yml
+        grep -q "^- id: mcp-server-searxng$" /tmp/cfg-web.yml
         grep -q "^- id: tool-worktree$" /tmp/cfg-web.yml
         grep -q "^- id: forge-panel$" /tmp/cfg-web.yml
+        grep -q "^- id: optional-session-search$" /tmp/cfg-web.yml
+        grep -q "^- id: timeline-experimental$" /tmp/cfg-web.yml
+        grep -q "^- id: session-auto-resume$" /tmp/cfg-web.yml
+        grep -q "^- id: optional-persistent-terminals$" /tmp/cfg-web.yml
+        grep -q "^- id: experimental-inspector$" /tmp/cfg-web.yml
+        grep -q "^- id: office-preview$" /tmp/cfg-web.yml
         grep -A 25 "^- id: dsh-tui$" /tmp/cfg-tui.yml | grep -q "DSH_TUI_DEFAULT_MODEL"
       '
 
