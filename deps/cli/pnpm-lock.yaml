@@ -185,7 +185,7 @@ overrides:
   '@modelcontextprotocol/client': 2.6.0
   '@modelcontextprotocol/core': 2.6.0
   '@modelcontextprotocol/server': 2.6.0
-  tar: 8.1.12
+  tar: 8.2.2
   undici: 8.14.1
 
 importers:
@@ -4743,8 +4743,8 @@ packages:
     resolution: {integrity: sha512-aulFJcD6YK8V1G7iRB5tigAP4TsHBZZrOV8pjV++zdUwmeV8uzbY7yn6h9MswN62adStNZFuCIx4haBnRuMDaw==}
     engines: {node: '>=18'}
 
-  tar@8.1.12:
-    resolution: {integrity: sha512-4XjYPYgLAbjmPxcXv/3CNUO3aNJ17yVhYGbGLlI7ZUnT9BU8Jy24Vs1+6IhLzx3DGPdTom1SNkuvvXblX4CH2w==}
+  tar@8.2.2:
+    resolution: {integrity: sha512-SD0n5qq4mQyn/g6I2TpxzUPzMiCquZOH2E6dRmJ/E9PfV6XFz9Al2lKnGjFIBEVG69k8xnkBCmw+RmD1y7M90w==}
     engines: {node: '>=22'}
 
   tiny-inflate@1.0.3:
@@ -9058,7 +9058,7 @@ snapshots:
       '@deepseek-ai/dsh-skill': 0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-error@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0))(@deepseek-ai/dsh-llm@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-error@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)))(@deepseek-ai/dsh-scope@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0))
       '@deepseek-ai/dsh-timeout': 0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)
       '@deepseek-ai/schemastery': 3.21.0
-      tar: 8.1.12
+      tar: 8.2.2
       yaml: 2.9.1
 
   '@deepseek-ai/dsh-user-approval@0.4.0-rc.1(5cd89e744a37a33e56351157148090ea)':
@@ -10884,7 +10884,7 @@ snapshots:
 
   strip-final-newline@4.0.0: {}
 
-  tar@8.1.12: {}
+  tar@8.2.2: {}
 
   tiny-inflate@1.0.3: {}
 
