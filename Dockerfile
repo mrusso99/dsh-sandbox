@@ -13,7 +13,7 @@
 # ============================================================================
 # Stage 1: Dependency Builder (SHA-512 pinned Corepack + pnpm lockfile install)
 # ============================================================================
-FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS builder
+FROM node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS builder
 
 # BuildKit-provided platform architecture (amd64 / arm64) for the arch-specific native step below.
 ARG TARGETARCH
@@ -112,7 +112,7 @@ RUN set -eu \
 # ============================================================================
 # Stage 2: Hardened Runtime Image (Zero Package Managers, Read-Only Seeds)
 # ============================================================================
-FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS runtime
+FROM node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS runtime
 
 ENV DSH_HOME=/home/node/.dsh \
     DSH_TELEMETRY_DISABLED=1 \

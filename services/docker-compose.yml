@@ -11,7 +11,7 @@
 services:
   searxng-valkey:
     profiles: ["searxng"]
-    image: valkey/valkey:9-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    image: valkey/valkey:9-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
     command: valkey-server --save 30 1 --loglevel warning --maxmemory 128mb --maxmemory-policy allkeys-lru
     restart: unless-stopped
     volumes:
@@ -71,7 +71,7 @@ services:
   # loopback-only port, and it can only talk to the SearXNG service on the compose network.
   mcp-searxng:
     profiles: ["searxng"]
-    image: isokoliuk/mcp-searxng:2.13.0@sha256:c1a5461549520f2c30d43fe23298898cf047221d7f25b1284609750bd7dacc4f
+    image: isokoliuk/mcp-searxng:2.16.0@sha256:7d7f87aee513f5a9fdd8018a5fc2e3286383a23fd613159459db1cacea940f04
     restart: unless-stopped
     depends_on:
       searxng:
@@ -113,7 +113,7 @@ services:
   # is set, upstream Distribution disables all pushes (strictly read-only to the sandbox).
   registry-mirror:
     profiles: ["registry"]
-    image: registry:3@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a
+    image: registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
     restart: unless-stopped
     read_only: true
     tmpfs:
